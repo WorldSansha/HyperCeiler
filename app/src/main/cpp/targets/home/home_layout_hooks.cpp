@@ -693,7 +693,7 @@ static thread_local home_layout::FolderPreviewSnapshot g_folder_preview_snapshot
 static thread_local home_layout::FolderPreviewIndexCarry g_folder_preview_index_carry;
 static bool folder_preview_requested(uint64_t packed) {
     const int cols = int((packed >> 27) & 7);
-    return cols >= 3 && cols <= 6 && (cols != 3 || (packed & 2));
+    return cols >= 3 && cols <= 6 && (cols != 3 || (packed & 2) || (packed >> 30));
 }
 bool g_folder_layout_bound = false, g_folder_layout_checked = false;
 uint32_t g_folder_layout_slot_mask=0xff;
@@ -733,8 +733,10 @@ void sync_folder_layout(const home_layout::Config &config) {
         __ATOMIC_RELEASE);
     __atomic_store_n(&hc_grid_autofit_requested,
         config.grid_enabled ? (1u | (unsigned(config.cell_y) << 8)) : 0u, __ATOMIC_RELEASE);
+    const auto &row = config.knobs[1];
+    const int row_spacing = row.enabled ? std::clamp(row.delta_dp, -20, 100) : 0;
     const uint64_t packed =
-        home_layout::pack_folder_layout(config.folder, config.tweaks.folder_cols);
+        home_layout::pack_folder_layout(config.folder, config.tweaks.folder_cols, row_spacing);
     const uint64_t previous = __atomic_exchange_n(&hc_folder_layout_requested, packed, __ATOMIC_ACQ_REL);
     /*
      * `pack_folder_layout` collapses to 0 both for "the user asked for stock" and for "these
@@ -747,10 +749,10 @@ void sync_folder_layout(const home_layout::Config &config) {
         const auto c = home_layout::unpack_folder_layout(packed);
         __android_log_print(ANDROID_LOG_INFO, kTag,
             "folder layout request packed=%#llx title_center=%d full_width=%d "
-            "padding=%d/%d/%d/%d cols=%d",
+            "padding=%d/%d/%d/%d cols=%d row_spacing=%d column_spacing=%d",
             static_cast<unsigned long long>(packed), c.title_center, c.full_width,
             c.padding_enabled, c.phone_padding, c.landscape_padding, c.portrait_padding,
-            config.tweaks.folder_cols);
+            config.tweaks.folder_cols, row_spacing, c.column_spacing);
     }
 }
 std::atomic_uint32_t g_back_gesture_config{60u | (100u << 16)};
@@ -1167,16 +1169,10 @@ constexpr const char *kKnobHookSymbols[HC_LAYOUT_KNOB_COUNT] = {
      * accessor was a dead lever (overwritten by the Rust side), which is why this entry sat null;
      * a launcher OTA changed the consumer, so the null is gone.
      *
-     * Protocol slot 1 used to be the retired hotseat-height knob. It now carries folder row
-     * spacing. On launcher 7719 a zero-delta probe recorded 0 calls on the workspace and exactly
-     * one call while opening a folder: the original result was 92.2699 px and the caller was
-     * 0x146da4c, the return site immediately after `_buildScrollableGrid` calls
-     * `FolderGridViewGetxController.folderCellHeight` at 0x146da48. The same value then enters
-     * `_applyViewPropertiesWithoutPadding` and `_buildGrid`, so the hook changes the grid's row
-     * extent at its stable accessor instead of patching a render offset.
+     * Protocol slot 1 supplies row spacing directly to the folder grid delegate.
      */
     /* HotseatMargin   */ "GridController.hotSeatsMarginBottom",
-    /* FolderRowSpacing */ "FolderGridViewGetxController.folderCellHeight",
+    /* FolderRowSpacing */ nullptr,
     /* WorkspaceTop owns an internal code splice; its local geometry uses slots 2..4. */
     /* WorkspaceTop    */ "GridCellDelegate.performLayout",
     /* WorkspaceBottom */ "GridOccupiedCellDelegate.performLayout",
@@ -1560,7 +1556,7 @@ struct RuntimeFeatures {
     std::optional<home_layout::features::IndicatorPolicyFeature> indicator_policy;
     std::optional<home_layout::features::IndicatorSlideFeature> indicator_slide;
     std::optional<home_layout::features::ColumnsFeature> columns;
-    std::optional<home_layout::features::LayoutScalarFeature> dock_margin,folder_row;
+    std::optional<home_layout::features::LayoutScalarFeature> dock_margin;
     std::optional<home_layout::features::GridAutofitFeature> autofit;
     std::optional<home_layout::features::GridGeometryFeature> geometry;
     std::optional<home_layout::features::DockPositionFeature> dock_position;
@@ -1956,7 +1952,6 @@ bool ensure_runtime_features(const home_layout::Config* first_render_config = nu
         found.columns=home_layout::features::columns_feature(*code,grid_config);
         found.dock_margin=home_layout::features::layout_scalar_feature(*code,grid_config,true);
         found.dock_position=home_layout::features::dock_position_feature(*code,grid_config);
-        found.folder_row=home_layout::features::layout_scalar_feature(*code,grid_config,false);
     }
     found.ratio=home_layout::features::animation_ratio_feature(*code);
     found.magic=home_layout::features::animation_magic_feature(*code);
@@ -1971,13 +1966,13 @@ bool ensure_runtime_features(const home_layout::Config* first_render_config = nu
     g_runtime_features_scanned=true;
     reset_binding_retries(); // A newly completed executable inventory supersedes pending admission.
     __android_log_print(ANDROID_LOG_INFO,kTag,
-        "layout executable feature bank candidates=%zu icon=%d desktop=%d progress=%d folder=%d close=%d return=%d ratio=%d magic=%d widget=%d dock_title=%d drawer_font=%d autofit=%d geometry=%d dock_margin=%d folder_row=%d columns=%d indicator_policy=%d indicator_slide=%d indicator_margin=%d widget_move=%d; scope=object-scale/animation/dock-title/drawer-font/workspace, unique linked contracts without symbols",
+        "layout executable feature bank candidates=%zu icon=%d desktop=%d progress=%d folder=%d close=%d return=%d ratio=%d magic=%d widget=%d dock_title=%d drawer_font=%d autofit=%d geometry=%d dock_margin=%d columns=%d indicator_policy=%d indicator_slide=%d indicator_margin=%d widget_move=%d; scope=object-scale/animation/dock-title/drawer-font/workspace, unique linked contracts without symbols",
         code->functions().size(),bool(g_runtime_features.icon),bool(g_runtime_features.desktop),
         bool(g_runtime_features.progress),bool(g_runtime_features.folders),bool(g_runtime_features.close),
         bool(g_runtime_features.app_return),bool(g_runtime_features.ratio),bool(g_runtime_features.magic),bool(g_runtime_features.widget),
         bool(g_runtime_features.dock_title),bool(g_runtime_features.drawer_font),
         bool(g_runtime_features.autofit),bool(g_runtime_features.geometry),
-        bool(g_runtime_features.dock_margin),bool(g_runtime_features.folder_row),bool(g_runtime_features.columns),
+        bool(g_runtime_features.dock_margin),bool(g_runtime_features.columns),
         bool(g_runtime_features.indicator_policy),bool(g_runtime_features.indicator_slide),bool(g_runtime_features.indicator_margin),
         bool(g_runtime_features.widget_move));
     // Keep only immutable numeric contracts. The complete code inventory and
@@ -3118,10 +3113,21 @@ bool bind_folder_preview() {
     for(unsigned i=0;i<3;++i){const auto owner=fresh_owners[i],site=fresh_sites[i];
         if(site/4>=body[owner].size()||!home_layout::preview_call_to(body[owner][site/4],
             va[owner]+site,offset_allocator))return false;}
-    // Slot 0..2 correct the animation's START Offset/scale; slots 3..4 correct the DESTINATION the
-    // close/open preview is built from. Both windows live in _calcFolderPreviewLoc, so they are
-    // declared with the preview bank and enabled together. Slot 5 corrects the fresh paint
-    // anchor; slot 6 reads the original currentConfig padding into a stamped scalar.
+    unsigned position_calls=0;
+    for (size_t i=0; i<fields.anchor_alloc_site/4; ++i) {
+        if (home_layout::preview_call_to(body[9][i],va[9]+uint32_t(i*4),va[6])) ++position_calls;
+        if (i>=11 && home_layout::preview_call_to(body[9][i],va[9]+uint32_t(i*4),first)
+            && (body[9][i-11]&0xffe00fffu)==0xb8400001u && body[9][i-10]==0x8b1c8021u
+            && (body[9][i-6]&0xffe00fffu)==0xb8400023u && body[9][i-5]==0x8b1c8063u
+            && body[9][i-1]==0xaa0303e1u) {
+            fields.anchor_cling=imm9(body[9][i-11]);
+            fields.anchor_grid=imm9(body[9][i-6]);
+        }
+    }
+    if (position_calls!=1) return false;
+    // Slot 2 corrects the close scale. Slots 3..4 adjust the preview target in
+    // _calcFolderPreviewLoc. Slot 5 aligns the shared grid endpoint and paint
+    // anchor before either animation consumes them. Slot 6 reads grid padding.
     const void *entries[] = {reinterpret_cast<void *>(hc_folder_preview_0_entry),
         reinterpret_cast<void *>(hc_folder_preview_1_entry), reinterpret_cast<void *>(hc_folder_preview_2_entry),
         reinterpret_cast<void *>(hc_folder_preview_3_entry), reinterpret_cast<void *>(hc_folder_preview_4_entry), reinterpret_cast<void *>(hc_folder_preview_5_entry), reinterpret_cast<void *>(hc_folder_preview_6_entry)};
@@ -3142,7 +3148,7 @@ bool bind_folder_preview() {
     for (size_t i = 0; i < prepared.size(); ++i) g_slots[kFolderPreviewSlotBase + i] = prepared[i];
     g_folder_preview_bound = true;
     __android_log_print(ANDROID_LOG_INFO, kTag,
-        "folder preview original-code bank bound=7 rendered SliverGrid source+destination+paint-anchor+scale; "
+        "folder preview original-code bank bound=7 rendered SliverGrid grid-endpoint+preview+paint-anchor+scale; "
         "cells=%#x/%#x; Dart8", fields.cache_width, fields.cache_height);
     return true;
 }
@@ -3713,25 +3719,23 @@ size_t bind_knobs() {
         if (!knob.hook_mode || knob.hook_address != 0) continue;
         const size_t index=size_t(&knob-g_knobs.data());
         const bool feature_geometry=index>=2&&index<=4&&knob.symbol==kKnobHookSymbols[index];
-        const bool feature_scalar=index<2&&knob.symbol==kKnobHookSymbols[index];
+        const bool dock_margin=index==0&&knob.symbol==kKnobHookSymbols[index];
         const bool feature_margin=index==5&&knob.symbol==kKnobHookSymbols[index];
         const bool feature_policy=index==6&&knob.symbol==kKnobHookSymbols[index];
         const bool feature_slide=index==7&&knob.symbol==kKnobHookSymbols[index];
         uint32_t va=0,size=0;
-        if(feature_scalar) {
+        if(dock_margin) {
             if(!ensure_runtime_features())continue;
-            const auto& feature=index==0?g_runtime_features.dock_margin:g_runtime_features.folder_row;
+            const auto& feature=g_runtime_features.dock_margin;
             if(!feature) {
                 layout_contract_declined(unsigned(index),20,"linked layout scalar feature missing or ambiguous");continue;
             }
             va=feature->source.target;size=feature->size;
-            if(index==0) {
-                for(size_t i=0;i<feature->margin_callers.size();++i)
-                    hc_hotseat_margin_callers[i]=g_dart->load_base+feature->margin_callers[i];
-                __atomic_store_n(&hc_hotseat_margin_caller_count,uint32_t(feature->margin_callers.size()),__ATOMIC_RELEASE);
-            }
-            __android_log_print(ANDROID_LOG_INFO,kTag,"layout scalar feature=%s source=%#x consumer=%#x field=%d payload=%d; executable linkage",
-                index==0?"dock_margin":"folder_row_spacing",va,feature->consumer,feature->source.field,feature->source.payload);
+            for(size_t i=0;i<feature->margin_callers.size();++i)
+                hc_hotseat_margin_callers[i]=g_dart->load_base+feature->margin_callers[i];
+            __atomic_store_n(&hc_hotseat_margin_caller_count,uint32_t(feature->margin_callers.size()),__ATOMIC_RELEASE);
+            __android_log_print(ANDROID_LOG_INFO,kTag,"layout scalar feature=dock_margin source=%#x consumer=%#x field=%d payload=%d; executable linkage",
+                va,feature->consumer,feature->source.field,feature->source.payload);
         } else if(feature_geometry) {
             if(!ensure_runtime_features()||!g_runtime_features.geometry)continue;
             const auto& feature=*g_runtime_features.geometry;
@@ -6243,7 +6247,7 @@ void *worker(void *) {
         || config.tweaks.hotseat_unlimited || config.widget_allow_move || config.folder_auto_close || config.dock_show_title
         || back_gesture_config() != kStockBackConfig
         || config.back_gesture.height != 60 || config.back_gesture.width != 100
-        || config.folder.full_width || config.folder.title_center
+        || config.folder.full_width || config.folder.title_center || config.folder.column_spacing != 0
         || nhk::source_words_owned(g_dock_title_words);
     if (!kDockEditPolicy && !config.grid_enabled && !any_knob && !top_probe && !any_tweak
         && g_title_desktop_sp.load(std::memory_order_acquire) == 12
@@ -6358,6 +6362,9 @@ void *worker(void *) {
     init_knob_hooks();
 
     const auto knob_ready = [](const KnobRuntime &knob) {
+        if (&knob == &g_knobs[1] && !knob.hook_mode)
+            return !knob.requested.load(std::memory_order_relaxed)
+                || __atomic_load_n(&hc_folder_preview_enabled, __ATOMIC_ACQUIRE);
         return knob.hook_mode ? knob.hook_address != 0
                               : knob.path.load(std::memory_order_relaxed) != 0;
     };
@@ -7141,18 +7148,60 @@ extern "C" void hc_folder_preview_body(uintptr_t saved, uintptr_t frame, unsigne
         if(!std::isfinite(padding)||padding<0||padding>64) return;
         snap.padding=padding;snap.padding_stamp=stamp;snap.padding_valid=true;
     } else if (kind == 0) {
-        const uintptr_t delegate = r64(saved + 8);
+        const uintptr_t delegate = f.delegate_local ? r64(frame + f.delegate_local) : r64(saved + 8);
         const uintptr_t context = r64(frame + f.context_local);
         if (!pointer(delegate) || !pointer(context)) return;
         const uintptr_t controller = object(context, f.context_controller);
         if (!pointer(controller)) return;
-        snap.expect(int(r64(delegate + f.delegate_count)), scalar(delegate + f.delegate_main),
-            scalar(delegate + f.delegate_cross), scalar(saved + 160), scalar(controller + f.grid_width), stamp);
+        const int cols = int(r64(delegate + f.delegate_count));
+        const double width = scalar(controller + f.grid_width);
+        const double stock_main = scalar(delegate + f.delegate_main);
+        const double stock_cross = scalar(delegate + f.delegate_cross);
+        const double aspect = f.delegate_local ? scalar(delegate + f.delegate_aspect) : scalar(saved + 160);
+        double main_gap = stock_main, cross_gap = stock_cross, extra_padding = 0;
+        if ((stamp >> 30) && cols >= 3 && cols <= 6 && std::isfinite(width) && std::isfinite(aspect)
+            && width >= cols * 24.0 && aspect > 0
+            && std::isfinite(stock_main) && stock_main >= 0 && std::isfinite(stock_cross) && stock_cross >= 0) {
+            main_gap = std::max(0.0, stock_main + home_layout::folder_row_spacing(stamp));
+            const int column_spacing = home_layout::unpack_folder_layout(stamp).column_spacing;
+            if (column_spacing != 0) {
+                cross_gap = std::min(double(column_spacing), (width - cols * 24.0) / (cols - 1));
+                if (f.delegate_local && cross_gap < stock_cross) {
+                    const uintptr_t insets = r64(saved);
+                    if (pointer(insets)) {
+                        // Give back the freed gap to the two outer insets so the
+                        // icons keep their cell widths and move towards the center.
+                        extra_padding = (stock_cross - cross_gap) * (cols - 1) / 2;
+                        std::memcpy(reinterpret_cast<void *>(insets + f.inset_left), &extra_padding, sizeof(double));
+                        std::memcpy(reinterpret_cast<void *>(insets + f.inset_right), &extra_padding, sizeof(double));
+                    }
+                }
+            }
+            std::memcpy(reinterpret_cast<void *>(delegate + f.delegate_main), &main_gap, sizeof(main_gap));
+            std::memcpy(reinterpret_cast<void *>(delegate + f.delegate_cross), &cross_gap, sizeof(cross_gap));
+        }
+        snap.stock_main_gap = stock_main;
+        snap.stock_cross_gap = stock_cross;
+        snap.expect(cols, main_gap, cross_gap, aspect, width, extra_padding, stamp);
     } else if (kind == 1) {
         const uintptr_t layout = r64(saved);
         if (!pointer(layout)) return;
-        snap.capture(int(r64(layout + f.layout_count)), scalar(layout + f.layout_main_stride),
-            scalar(layout + f.layout_cross_stride), scalar(layout + f.layout_height), scalar(layout + f.layout_width), stamp);
+        const double height = scalar(layout + f.layout_height);
+        if (!snap.capture(int(r64(layout + f.layout_count)), scalar(layout + f.layout_main_stride),
+                scalar(layout + f.layout_cross_stride), height, scalar(layout + f.layout_width), stamp)) return;
+        if (snap.child_height != height) {
+            // This regular tile layout has just been constructed by getLayout.
+            std::memcpy(reinterpret_cast<void *>(layout + f.layout_height), &snap.child_height, sizeof(double));
+            std::memcpy(reinterpret_cast<void *>(layout + f.layout_main_stride), &snap.main_stride, sizeof(double));
+        }
+        static thread_local uint64_t reported_stamp = 0;
+        if (reported_stamp != stamp) {
+            reported_stamp = stamp;
+            __android_log_print(ANDROID_LOG_INFO, kTag,
+                "folder grid cols=%d row_gap=%.2f column_gap=%.2f row_stride=%.2f column_stride=%.2f cell=%.2fx%.2f requested_width=%.2f extra_padding=%.2f",
+                snap.cols, snap.main_gap, snap.cross_gap, snap.main_stride, snap.cross_stride,
+                snap.child_width, snap.child_height, snap.grid_width, snap.extra_cross_padding);
+        }
     } else if (kind == 2 && snap.valid) {
         const uintptr_t anim = r64(saved + 8), offset = r64(saved + 32);
         if (!pointer(anim) || !pointer(offset) || object(anim, f.source_offset) != offset) return;
@@ -7161,27 +7210,15 @@ extern "C" void hc_folder_preview_body(uintptr_t saved, uintptr_t frame, unsigne
         const uintptr_t raw_width = object(anim, f.cache_width), raw_height = object(anim, f.cache_height);
         const uintptr_t inset_y = object(anim, f.cache_inset_y);
         if (!pointer(raw_width) || !pointer(raw_height) || !pointer(inset_y)) return;
-        const int64_t index = int64_t(r64(frame + f.item_local));
-        if (index < 0 || index > 10000) return;
-        double dx = 0, dy = 0;
-        if (!snap.delta(int(index), scalar(raw_width + 7), scalar(raw_height + 7), scalar(inset_y + 7), stamp, dx, dy)) return;
         const uintptr_t iw=object(anim,f.cache_icon_width), ih=object(anim,f.cache_icon_height), ix=object(anim,f.cache_inset_x);
         if(!pointer(iw)||!pointer(ih)||!pointer(ix))return;
         double ax=0,ay=0,extra=0,ratio=0;
         if(!snap.painted(scalar(raw_width+7),scalar(raw_height+7),scalar(iw+7),scalar(ih+7),
                 scalar(ix+7),scalar(inset_y+7),stamp,ax,ay,extra,ratio))return;
-        const double x = scalar(offset + 7) + dx + extra, y = scalar(offset + 15) + dy;
         const double sx=scalar(frame+f.scale_x_frame)*ratio, sy=scalar(frame+f.scale_y_frame)*ratio;
-        if (!std::isfinite(x) || !std::isfinite(y)||!std::isfinite(sx)||!std::isfinite(sy)
-            ||sx<=0||sy<=0||sx>8||sy>8) return;
+        if (!std::isfinite(sx)||!std::isfinite(sy)||sx<=0||sy<=0||sx>8||sy>8) return;
         std::memcpy(reinterpret_cast<void *>(frame+f.scale_x_frame),&sx,8);
         std::memcpy(reinterpret_cast<void *>(frame+f.scale_y_frame),&sy,8);
-        // This Offset was allocated by the original _setGridEndLoc; never a shared constant.
-        std::memcpy(reinterpret_cast<void *>(offset + 7), &x, 8);
-        std::memcpy(reinterpret_cast<void *>(offset + 15), &y, 8);
-        static std::atomic_uint source_reports{0};
-        if(source_reports.fetch_add(1,std::memory_order_relaxed)<4)
-            __android_log_print(ANDROID_LOG_INFO,kTag,"folder animation source corrected index=%lld delta=%.3f/%.3f ratio=%.4f",static_cast<long long>(index),dx+extra,dy,ratio);
     } else if (kind == 3) {
         // The splice precedes MOV x1,x0 / ADD x2,x1,x0: saved x0 is the UNBOXED
         // getFirstVisibleItemIndex result, and the frame holds the UNBOXED local index.
@@ -7208,22 +7245,62 @@ extern "C" void hc_folder_preview_body(uintptr_t saved, uintptr_t frame, unsigne
         std::memcpy(reinterpret_cast<void *>(offset + 7), &x, 8);
         std::memcpy(reinterpret_cast<void *>(offset + 15), &y, 8);
     } else if (kind == 5) {
-        // The freshly allocated per-index anchor belongs to this normal animation.
-        // Use the constrained paint origin for both axes (not only negative Y).
+        // Both directions read the endpoint from _setGridEndLoc. Correct it
+        // here, before the opening transform subtracts it from the thumbnail.
         const uintptr_t offset = r64(saved + 16), anim = r64(frame + f.anchor_frame);
         if (!pointer(offset) || !pointer(anim)) return;
         uint32_t flag = 0; std::memcpy(&flag, reinterpret_cast<const void *>(anim + f.edit_flag), 4);
         if (!(flag & 16)) return;
-        const uintptr_t rw=object(anim,f.cache_width),rh=object(anim,f.cache_height),
-            iw=object(anim,f.cache_icon_width),ih=object(anim,f.cache_icon_height),
-            ix=object(anim,f.cache_inset_x),iy=object(anim,f.cache_inset_y);
-        if(!pointer(rw)||!pointer(rh)||!pointer(iw)||!pointer(ih)||!pointer(ix)||!pointer(iy))return;
-        double ax=0,ay=0,extra=0,ratio=0;
-        if(!snap.painted(scalar(rw+7),scalar(rh+7),scalar(iw+7),scalar(ih+7),scalar(ix+7),scalar(iy+7),
-                stamp,ax,ay,extra,ratio))return;
-        std::memcpy(reinterpret_cast<void *>(offset+7),&ax,8);
-        std::memcpy(reinterpret_cast<void *>(saved+160),&ay,8);
-
+        const uintptr_t grid_end = object(anim, f.source_offset);
+        if (!pointer(grid_end)) return;
+        const int64_t index=int64_t(r64(frame+f.anchor_index_frame));
+        if(index<0||index>10000)return;
+        const bool measured=snap.valid&&snap.stamp==stamp;
+        double ax=0,ay=0,dx=0,dy=0;
+        if (measured) {
+            const uintptr_t rw=object(anim,f.cache_width),rh=object(anim,f.cache_height),
+                iw=object(anim,f.cache_icon_width),ih=object(anim,f.cache_icon_height),
+                ix=object(anim,f.cache_inset_x),iy=object(anim,f.cache_inset_y);
+            if(!pointer(rw)||!pointer(rh)||!pointer(iw)||!pointer(ih)||!pointer(ix)||!pointer(iy))return;
+            const double width=scalar(rw+7), height=scalar(rh+7), inset_y=scalar(iy+7);
+            double extra=0,ratio=0;
+            if(!snap.delta(int(index),width,height,inset_y,stamp,dx,dy)
+                ||!snap.painted(width,height,scalar(iw+7),scalar(ih+7),scalar(ix+7),
+                    inset_y,stamp,ax,ay,extra,ratio))return;
+            dx+=extra;
+        } else {
+            // initAnim positions the thumbnails before the SliverGrid's first
+            // layout. Apply the spacing change around the center even at that
+            // stage. The measured cell and icon bounds arrive on the next frame.
+            const int column_spacing=home_layout::unpack_folder_layout(stamp).column_spacing;
+            const int cols=int((stamp>>27)&7);
+            if (!f.anchor_cling||!f.anchor_grid||!(stamp>>30)) return;
+            const uintptr_t cling=object(anim,f.anchor_cling);
+            if(!pointer(cling))return;
+            const uintptr_t grid=object(cling,f.anchor_grid);
+            if(!pointer(grid))return;
+            const double stock_cross=scalar(grid+f.width_owner_gap), width=scalar(grid+f.grid_width);
+            if (!std::isfinite(stock_cross)||stock_cross<0||!std::isfinite(width)||width<cols*24.0) return;
+            const double cross_gap=column_spacing
+                ? std::min(double(column_spacing),(width-cols*24.0)/(cols-1)) : stock_cross;
+            const double pitch_delta=(cross_gap-stock_cross)/(f.delegate_local&&cross_gap<stock_cross ? 1 : cols);
+            dx=(index%cols-(cols-1)/2.0)*pitch_delta;
+            dy=(index/cols)*home_layout::folder_row_spacing(stamp);
+        }
+        const double x=scalar(grid_end+7)+dx, y=scalar(grid_end+15)+dy;
+        if(!std::isfinite(x)||!std::isfinite(y))return;
+        std::memcpy(reinterpret_cast<void *>(grid_end+7),&x,8);
+        std::memcpy(reinterpret_cast<void *>(grid_end+15),&y,8);
+        if (measured) {
+            std::memcpy(reinterpret_cast<void *>(offset+7),&ax,8);
+            std::memcpy(reinterpret_cast<void *>(saved+160),&ay,8);
+        }
+        static thread_local unsigned endpoint_reports=0;
+        if(endpoint_reports<12) {
+            ++endpoint_reports;
+            __android_log_print(ANDROID_LOG_INFO,kTag,"folder animation grid endpoint corrected index=%lld delta=%.3f/%.3f measured=%d",
+                static_cast<long long>(index),dx,dy,measured);
+        }
     }
 }
 

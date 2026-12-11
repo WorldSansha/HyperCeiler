@@ -52,7 +52,11 @@ public class HomeLayoutSettings extends DashboardFragment {
     public void initPrefs() {
         findPreference("prefs_key_home_layout_hotseats_margin_horizontal_enable").setVisible(isHyperOSVersion(4f));
         findPreference("prefs_key_home_layout_hotseats_margin_horizontal").setVisible(isHyperOSVersion(4f));
+        findPreference("prefs_key_home_folder_column_spacing_enable").setVisible(isHyperOSVersion(4f));
+        findPreference("prefs_key_home_folder_column_spacing").setVisible(isHyperOSVersion(4f));
         if (isHyperOSVersion(4f)) {
+            SeekBarPreferenceCompat rowSpacing = findPreference("prefs_key_home_folder_vertical_spacing");
+            rowSpacing.setMinValue(-20);
             HomeOS4FrameworkLabel.apply(getPreferenceScreen());
             // OS4's existing native keys now have a single entry on their respective pages.
             findPreference("prefs_key_home_layout_icon_scale_enable").setVisible(false);

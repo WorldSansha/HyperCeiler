@@ -270,7 +270,7 @@
             android:defaultValue="false"
             android:key="prefs_key_home_folder_vertical_spacing_enable"
             android:summary="@string/home_folder_vertical_spacing_desc"
-            android:title="@string/spacing_margin" />
+            android:title="@string/home_folder_row_spacing_title" />
 
         <SeekBarPreferenceCompat
             android:defaultValue="0"
@@ -280,6 +280,23 @@
             app:defaultValueTitle="@string/array_default"
             app:format="%s dp"
             app:maxValue="100"
+            app:showSeekBarValue="true"
+            app:stepValue="1" />
+
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="prefs_key_home_folder_column_spacing_enable"
+            android:summary="@string/home_folder_column_spacing_desc"
+            android:title="@string/home_folder_column_spacing_title" />
+
+        <SeekBarPreferenceCompat
+            android:defaultValue="0"
+            android:dependency="prefs_key_home_folder_column_spacing_enable"
+            android:key="prefs_key_home_folder_column_spacing"
+            android:layout="@layout/miuix_preference_widget_seekbar_compat_no_title"
+            app:defaultValueTitle="@string/array_default"
+            app:format="%s dp"
+            app:maxValue="60"
             app:showSeekBarValue="true"
             app:stepValue="1" />
     </PreferenceCategory>

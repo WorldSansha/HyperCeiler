@@ -10,19 +10,26 @@ namespace home_layout {
 // shared getLayout consumer to the folder builder; an unrelated grid is ignored.
 struct FolderPreviewSnapshot {
     uint64_t stamp = 0; int cols = 0; double main_gap=0, cross_gap=0, aspect=0, grid_width=0;
+    double stock_main_gap = 0, stock_cross_gap = 0, extra_cross_padding = 0;
     double main_stride=0, cross_stride=0, child_height=0, child_width=0;
     bool valid=false, padding_valid=false; double padding=0; uint64_t padding_stamp=0;
     static bool near(double a,double b) { return std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<0.0001; }
-    void expect(int n,double mg,double cg,double ar,double gw,uint64_t st) {
-        const bool same=stamp==st&&cols==n&&near(main_gap,mg)&&near(cross_gap,cg)&&near(aspect,ar)&&near(grid_width,gw);
+    void expect(int n,double mg,double cg,double ar,double gw,double extra_padding,uint64_t st) {
+        const bool same=stamp==st&&cols==n&&near(main_gap,mg)&&near(cross_gap,cg)
+            &&near(aspect,ar)&&near(grid_width,gw)&&near(extra_cross_padding,extra_padding);
         if(!same) valid=false;
         stamp=st;cols=n;main_gap=mg;cross_gap=cg;aspect=ar;grid_width=gw;
+        extra_cross_padding=extra_padding;
     }
     bool capture(int n,double ms,double cs,double ch,double cw,uint64_t st) {
         if(st!=stamp||n!=cols||n<3||n>6||cw<24||cw>2000||ch<24||ch>2000
             ||!near(ms-ch,main_gap)||!near(cs-cw,cross_gap)||!near(cw/ch,aspect)
             ||!std::isfinite(grid_width)||grid_width<24*n) return false;
-        main_stride=ms;cross_stride=cs;child_height=ch;child_width=cw;valid=true;return true;
+        // Column spacing and the enclosing padding both change Flutter's
+        // width-derived cell height. Keep the stock height for the row slider.
+        const double height_delta = (2*extra_cross_padding+(cross_gap-stock_cross_gap)*(n-1))/n/aspect;
+        main_stride=ms+height_delta;cross_stride=cs;
+        child_height=ch+height_delta;child_width=cw;valid=true;return true;
     }
     bool delta(int index,double rw,double rh,double raw_inset_y,uint64_t st,double &dx,double &dy) const {
         if(!valid||st!=stamp||index<0||index>10000||!std::isfinite(rw)||!std::isfinite(rh)
@@ -30,11 +37,11 @@ struct FolderPreviewSnapshot {
         const double viewport=cols*child_width+(cols-1)*cross_gap;
         // The layout engine clamps the requested grid to its actual constraints.
         // Animation still used the unclamped cells and icon-centering insets.
-        dx=(grid_width-viewport)/2+(child_width-rw)/2+(index%cols)*(cross_stride-rw-cross_gap);
+        dx=(grid_width-viewport)/2+(child_width-rw)/2+(index%cols)*(cross_stride-rw-stock_cross_gap);
         // RenderFlex centers only positive remaining main-axis space; overflowing
         // icon+title columns start at zero, not a negative centered inset.
         dy=std::max(0.0,raw_inset_y+(child_height-rh)/2)-raw_inset_y
-            +(index/cols)*(main_stride-rh-main_gap);
+            +(index/cols)*(main_stride-rh-stock_main_gap);
         return std::isfinite(dx)&&std::isfinite(dy)&&std::abs(dx)<4000&&std::abs(dy)<5000;
     }
     // Match the painted icon, not the requested cell. Narrow cells constrain the
@@ -90,7 +97,8 @@ struct FolderPreviewPlan {
     std::array<uint32_t,3> site{};
     uint32_t probe_site=UINT32_MAX, anchor_site=UINT32_MAX;
     uint32_t source_alloc_site=UINT32_MAX, anchor_alloc_site=UINT32_MAX, real_alloc_site=UINT32_MAX;
-    int anchor_frame=0, scale_x_frame=0, scale_y_frame=0;
+    int anchor_frame=0, anchor_index_frame=0, scale_x_frame=0, scale_y_frame=0;
+    int anchor_cling=0, anchor_grid=0;
     uint32_t padding_site=UINT32_MAX; int config_cell=0, cell_padding=0, cache_icon_width=0, cache_icon_height=0;
     bool padding_helper=false;
     // FolderAnimController._calcFolderPreviewLoc: the destination preview is built there, so the
@@ -102,6 +110,7 @@ struct FolderPreviewPlan {
     int width_owner_gap=0;
     int context_local=0, context_controller=0, grid_width=0, cache_width=0, cache_height=0, item_local=0;
     int delegate_count=0, delegate_main=0, delegate_cross=0;
+    int delegate_local=0, delegate_aspect=0, inset_left=0, inset_right=0;
     int source_offset=0, edit_flag=0, cache_inset_y=0, cache_inset_x=0;
     int layout_count=0, layout_main_stride=0, layout_cross_stride=0, layout_height=0, layout_width=0;
 };
@@ -157,6 +166,30 @@ inline bool folder_preview_plan(std::span<const uint32_t>build,std::span<const u
     if(builders!=1||contexts!=1||builder_at<=context_at||builder_at-context_at>128)return false;
     for(size_t i=context_at;i<builder_at;++i)
         if(build[i]==0xa9bf79fd||build[i]==0xaa0f03fd||build[i]==0xd65f03c0)return false;
+    // The scrollable grid owns a fresh EdgeInsets with zero horizontal insets.
+    // The two boxed values initialize the top and bottom insets.
+    const uint32_t delegate_spill=build[builder_at-1];
+    if((delegate_spill&0xffe00fffu)==0xf80003a1 && preview_imm9(delegate_spill)<0
+        && preview_imm9(delegate_spill)%8==0) {
+        unsigned insets=0;
+        for(size_t i=builder_at+7;i+12<build.size()&&i<builder_at+64;++i){
+            if(build[i]==0xa9bf79fd||build[i]==0xd65f03c0)break;
+            if((build[i]&0xfc000000u)!=0x94000000u
+                ||(build[i+1]&0xffe00fffu)!=0xf80003a0
+                ||build[i+2]!=0xf800701fu
+                ||(build[i+3]&0xffe00fffu)!=0xf84003a1||build[i+4]!=0xfc407020
+                ||build[i+5]!=0xfc00f000u||build[i+6]!=0xf801701fu
+                ||(build[i+7]&0xffe00fffu)!=0xf84003a1||build[i+8]!=0xfc407020
+                ||build[i+9]!=0xfc01f000u)continue;
+            const uint32_t site=uint32_t((i+10)*4);
+            if(!preview_window(build,site))continue;
+            p.delegate_local=preview_imm9(delegate_spill);
+            p.delegate_aspect=preview_imm9(build[builder_at+6]);
+            p.inset_left=preview_imm9(build[i+2]);p.inset_right=preview_imm9(build[i+6]);
+            p.site[0]=site;++insets;
+        }
+        if(insets>1)return false;
+    }
     for(size_t i=0;i+13<layout.size();++i){
         if((layout[i]&0xffe00fff)!=0xf8000001)continue;
         if((layout[i+2]&0xffe00fff)!=0xfc000000||(layout[i+4]&0xffe00fff)!=0xfc000000
@@ -344,6 +377,7 @@ inline bool folder_preview_plan(std::span<const uint32_t>build,std::span<const u
             &&init[i-1]==0xfc407000&&init[i]==0xfc00f040
             &&(init[i+1]&0xffe00fff)==0xf84003a3&&init[i+2]==0x937f7860&&init[i+3]==0xeb80047f){
             p.anchor_site=uint32_t(i*4);p.anchor_alloc_site=uint32_t((i-6)*4);++anchors;
+            p.anchor_index_frame=preview_imm9(init[i+1]);
         }
     }
     if(anchors!=1||anchor_frames!=1||!preview_window(init,p.anchor_site))return false;
@@ -370,7 +404,7 @@ inline bool folder_preview_plan(std::span<const uint32_t>build,std::span<const u
         ||!fields({p.context_controller},4)||!fields({p.cell_padding},8)
         ||!fields({p.destination_field},4)
         ||!locals({p.context_local,p.item_local,p.preview_index,p.destination_controller,
-            p.destination_frame,p.anchor_frame,p.scale_x_frame,p.scale_y_frame}))return false;
+            p.destination_frame,p.anchor_frame,p.anchor_index_frame,p.scale_x_frame,p.scale_y_frame}))return false;
     if(builders!=1||contexts!=1||layouts!=1||closes!=1||indices!=1||!p.cache_width||!p.cache_height||p.grid_width<=0)return false;
     if(!preview_window(build,p.site[0])||!preview_window(layout,p.site[1])||!preview_window(close,p.site[2]))return false;
     out=p;return true;

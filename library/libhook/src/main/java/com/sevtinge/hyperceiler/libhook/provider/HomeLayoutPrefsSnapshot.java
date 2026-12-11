@@ -28,6 +28,7 @@ public final class HomeLayoutPrefsSnapshot {
     public static final String RECENTS_BAR_KEY = "home_recent_hide_status_bar_in_task_view";
     public static final String DOCK_HORIZONTAL_KEY = "home_layout_hotseats_margin_horizontal";
     public static final String DOCK_HORIZONTAL_VERSION = "hc_dock_horizontal_version";
+    public static final String FOLDER_COLUMN_SPACING_KEY = "home_folder_column_spacing";
     public static final String RECENTS_BAR_VERSION = "hc_recents_bar_version";
     public static final String RECENT_CARDS_KEY = "home_recent_hide_card";
     public static final String RECENT_CARDS_VERSION = "hc_recent_cards_version";
@@ -187,6 +188,11 @@ public final class HomeLayoutPrefsSnapshot {
             Object hideBar = values.get("prefs_key_" + RECENTS_BAR_KEY);
             if (hideBar != null && !(hideBar instanceof Boolean)) return null;
             Bundle extras = new Bundle();
+            if (Boolean.TRUE.equals(values.get("prefs_key_" + FOLDER_COLUMN_SPACING_KEY + "_enable"))) {
+                Object spacing = values.get("prefs_key_" + FOLDER_COLUMN_SPACING_KEY);
+                if (spacing instanceof Integer dp && dp >= 0 && dp <= 60)
+                    extras.putInt(FOLDER_COLUMN_SPACING_KEY, dp);
+            }
             if (hapticProfile >= 0) extras.putInt(HAPTIC_PROFILE_V1, hapticProfile);
             Object freeform = values.get("prefs_key_" + FREEFORM_SHORTCUT_KEY);
             if (freeform instanceof Boolean enabled) extras.putInt(FREEFORM_SHORTCUT_KEY, enabled ? 1 : 0);

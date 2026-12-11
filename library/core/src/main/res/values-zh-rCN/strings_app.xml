@@ -1256,6 +1256,9 @@
     <string name="home_folder_rows_format">%s 行</string>
     <string name="home_folder_horizontal_padding_desc">文件夹距离屏幕左右两边边距</string>
     <string name="home_folder_vertical_spacing_desc">文件夹各行之间的间距</string>
+    <string name="home_folder_row_spacing_title">文件夹图标行距</string>
+    <string name="home_folder_column_spacing_title">文件夹图标列距</string>
+    <string name="home_folder_column_spacing_desc">调整文件夹内图标各列之间的间距。默认值沿用桌面设置。</string>
     <string name="home_folder_title_pos">标题位置</string>
     <string name="home_folder_width_title">占满屏幕宽度</string>
     <string name="home_folder_space_title">减少边距</string>

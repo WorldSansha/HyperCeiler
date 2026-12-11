@@ -8,10 +8,13 @@
 namespace home_layout {
 // Appended protocol extension: old endpoints/caches retain stock folder geometry.
 constexpr int32_t kFolderLayoutMagic = 0x48434631; // HCF1
+constexpr int32_t kFolderColumnSpacingMagic = 0x48434653; // HCFS
+constexpr int kFolderColumnSpacingMax = 60;
 struct FolderLayoutConfig {
     int title_center = 0, full_width = 0, padding_enabled = 0;
     int phone_padding = 0, landscape_padding = 0, portrait_padding = 0;
     int tablet = 0;
+    int column_spacing = 0;
     bool operator==(const FolderLayoutConfig &) const = default;
 };
 inline bool valid_folder_layout(const FolderLayoutConfig &c) {
@@ -33,18 +36,27 @@ template<class Read> bool read_folder_layout(Read read, FolderLayoutConfig &out,
     if (!valid_folder_layout(c)) return false;
     out = c; return true;
 }
+template<class Read> bool read_folder_column_spacing(Read read, int &spacing) {
+    int32_t magic = 0, value = 0;
+    if (!read(magic) || magic != kFolderColumnSpacingMagic || !read(value)
+        || value < 0 || value > kFolderColumnSpacingMax) return false;
+    spacing = value;
+    return true;
+}
 // Single release/acquire word: a Dart layout never sees a torn gate/padding/column snapshot.
-inline uint64_t pack_folder_layout(const FolderLayoutConfig &c, int cols) {
+inline uint64_t pack_folder_layout(const FolderLayoutConfig &c, int cols, int row_spacing = 0) {
     if (!valid_folder_layout(c) || cols < 3 || cols > 6) return 0;
     return uint64_t(c.title_center) | (uint64_t(c.full_width) << 1)
         | (uint64_t(c.padding_enabled) << 2) | (uint64_t(c.tablet) << 3)
         | (uint64_t(c.phone_padding) << 4) | (uint64_t(c.landscape_padding) << 10)
-        | (uint64_t(c.portrait_padding) << 19) | (uint64_t(cols) << 27);
+        | (uint64_t(c.portrait_padding) << 19) | (uint64_t(cols) << 27)
+        | (uint64_t(uint8_t(row_spacing)) << 30) | (uint64_t(c.column_spacing) << 38);
 }
 inline FolderLayoutConfig unpack_folder_layout(uint64_t p) {
     return {int(p & 1), int((p >> 1) & 1), int((p >> 2) & 1), int((p >> 4) & 63),
-        int((p >> 10) & 511), int((p >> 19) & 255), int((p >> 3) & 1)};
+        int((p >> 10) & 511), int((p >> 19) & 255), int((p >> 3) & 1), int((p >> 38) & 63)};
 }
+inline int folder_row_spacing(uint64_t packed) { return int8_t(packed >> 30); }
 inline double folder_cell_width(double original, double width, double height,
         double gap, uint64_t packed) {
     const auto c = unpack_folder_layout(packed);
