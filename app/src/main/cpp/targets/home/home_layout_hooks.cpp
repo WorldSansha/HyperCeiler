@@ -1581,6 +1581,7 @@ struct RuntimeFeatures {
     std::optional<home_layout::features::CustomTitleFeature> custom_title;
     std::optional<home_layout::features::DrawerFontFeature> drawer_font;
     std::optional<home_layout::features::DesktopMeasuredTitle> desktop_title;
+    std::optional<home_layout::features::DesktopTitleColor> desktop_title_color;
     std::optional<home_folder_title::Feature> folder_title;
 };
 RuntimeFeatures g_runtime_features;
@@ -1840,11 +1841,17 @@ bool ensure_runtime_features() {
     // symbol/XZ lookup, Binder call or waiting on another worker. Delaying these
     // until the general bank is ready caches stock icon widgets and Dock offsets.
     if(g_first_render_discovery) {
-        if (g_title_desktop_sp.load(std::memory_order_acquire) != 12
-            || g_title_drawer_sp.load(std::memory_order_acquire) != 12)
+        const bool desktop_font = g_title_desktop_sp.load(std::memory_order_acquire) != 12;
+        const bool title_color = g_title_color.load(std::memory_order_acquire) != home_title::kDefaultColor;
+        if (desktop_font || title_color || g_title_drawer_sp.load(std::memory_order_acquire) != 12)
             g_runtime_features.desktop_title = home_layout::features::desktop_measured_title_feature(*code);
+        if (title_color && g_runtime_features.desktop_title)
+            g_runtime_features.desktop_title_color = home_layout::features::desktop_title_color_feature(
+                *code, g_runtime_features.desktop_title->owner);
         if(g_capacity_requested.load(std::memory_order_acquire))
             g_runtime_features.capacity=home_layout::features::capacity_feature(*code);
+        if(g_knobs[5].requested.load(std::memory_order_relaxed))
+            g_runtime_features.indicator_margin=home_layout::features::indicator_margin_feature(*code);
         if(g_knobs[6].requested.load(std::memory_order_relaxed)||g_knobs[7].requested.load(std::memory_order_relaxed)) {
             g_runtime_features.indicator_policy=home_layout::features::indicator_policy_feature(*code);
             g_runtime_features.indicator_slide=home_layout::features::indicator_slide_feature(*code);
@@ -1852,7 +1859,7 @@ bool ensure_runtime_features() {
         g_runtime_features.icon=home_layout::features::icon_feature(*code);
         if(g_runtime_features.icon) {
             const auto& icon=*g_runtime_features.icon;
-            if (g_runtime_features.desktop_title && g_title_desktop_sp.load(std::memory_order_acquire) != 12)
+            if (g_runtime_features.desktop_title && (desktop_font || title_color))
                 g_runtime_features.folder_title = home_folder_title::resolve_feature(*code,
                     g_runtime_features.desktop_title->reactive, icon.current);
             g_runtime_features.desktop=home_layout::features::desktop_icon_feature(*code,icon);
@@ -1867,10 +1874,12 @@ bool ensure_runtime_features() {
             g_runtime_features.close=home_layout::features::folder_close_feature(*code,icon);
             g_runtime_features.app_return=home_layout::features::folder_return_feature(*code,icon);
         }
-        if(g_runtime_features.icon&&__atomic_load_n(&hc_title_custom_enabled,__ATOMIC_ACQUIRE)) {
+        const bool custom_title = __atomic_load_n(&hc_title_custom_enabled, __ATOMIC_ACQUIRE);
+        if (g_dock_title_requested.load(std::memory_order_acquire) == 1 || (custom_title && g_runtime_features.icon))
             g_runtime_features.dock_title=home_layout::features::dock_title_feature(*code);
-            if(g_runtime_features.dock_title)g_runtime_features.custom_title=home_layout::features::custom_title_feature(*code,*g_runtime_features.icon,*g_runtime_features.dock_title);
-        }
+        if (custom_title && g_runtime_features.icon && g_runtime_features.dock_title)
+            g_runtime_features.custom_title=home_layout::features::custom_title_feature(
+                *code, *g_runtime_features.icon, *g_runtime_features.dock_title);
         // Folder dimension objects and Observer widgets are cached during the
         // same first layout as ordinary icons. A worker-only hook can install
         // successfully while every already-created object keeps stock sizes.
@@ -1887,13 +1896,15 @@ bool ensure_runtime_features() {
             ||g_knobs[4].requested.load(std::memory_order_relaxed))
             g_runtime_features.geometry=home_layout::features::grid_geometry_feature(*code);
         g_first_render_features_scanned=true;
-        __android_log_print(ANDROID_LOG_INFO,kTag,"first-render executable discovery icon=%d desktop=%d margin=%d drawer=%d folders=%d widget=%d columns=%d autofit=%d workspace=%d; no private-symbol lookup or IPC",
+        __android_log_print(ANDROID_LOG_INFO,kTag,"first-render executable discovery icon=%d desktop=%d margin=%d drawer=%d folders=%d widget=%d columns=%d autofit=%d workspace=%d indicator_margin=%d; no private-symbol lookup or IPC",
             bool(g_runtime_features.icon),bool(g_runtime_features.desktop),bool(g_runtime_features.dock_margin),bool(g_runtime_features.drawer),
-            bool(g_runtime_features.folders),bool(g_runtime_features.widget),bool(g_runtime_features.columns),bool(g_runtime_features.autofit),bool(g_runtime_features.geometry));
+            bool(g_runtime_features.folders),bool(g_runtime_features.widget),bool(g_runtime_features.columns),bool(g_runtime_features.autofit),bool(g_runtime_features.geometry),
+            bool(g_runtime_features.indicator_margin));
         return true;
     }
     RuntimeFeatures found;
     found.desktop_title = g_runtime_features.desktop_title;
+    found.desktop_title_color = g_runtime_features.desktop_title_color;
     found.folder_title = g_runtime_features.folder_title;
     found.capacity=home_layout::features::capacity_feature(*code);
     found.drawer=home_layout::features::drawer::resolve(*code);
@@ -1911,7 +1922,9 @@ bool ensure_runtime_features() {
     const char* recent_failure=nullptr;
     found.recent=home_layout::features::recent::resolve(*code,&recent_failure);
     found.widget_move=home_layout::features::widget_move_feature(*code);
-    found.indicator_margin=home_layout::features::indicator_margin_feature(*code);
+    found.indicator_margin=g_runtime_features.indicator_margin;
+    if(!found.indicator_margin)
+        found.indicator_margin=home_layout::features::indicator_margin_feature(*code);
     found.indicator_policy=home_layout::features::indicator_policy_feature(*code);
     found.indicator_slide=home_layout::features::indicator_slide_feature(*code);
     found.infinite=home_layout::infinite_scroll::resolve(*code);
@@ -1945,7 +1958,8 @@ bool ensure_runtime_features() {
     found.ratio=home_layout::features::animation_ratio_feature(*code);
     found.magic=home_layout::features::animation_magic_feature(*code);
     found.widget=home_layout::features::widget_scale_feature(*code);
-    found.dock_title=home_layout::features::dock_title_feature(*code);
+    found.dock_title=g_runtime_features.dock_title;
+    if(!found.dock_title)found.dock_title=home_layout::features::dock_title_feature(*code);
     if(found.icon&&found.dock_title)found.custom_title=home_layout::features::custom_title_feature(*code,*found.icon,*found.dock_title);
     __android_log_print(found.recent?ANDROID_LOG_INFO:ANDROID_LOG_WARN,kTag,
         "recents executable contracts available=%d sites=%zu reason=%s; unique producer/consumer/allocator graph without symbols",
@@ -3648,6 +3662,22 @@ void bind_workspace_geometry_first_render() {
     }
 }
 
+void bind_indicator_margin(const home_layout::features::IndicatorMarginFeature &feature) {
+    auto& knob=g_knobs[5];
+    if(knob.hook_address || (knob.hook_mode && knob.symbol!=kKnobHookSymbols[5]))return;
+    Slot slot{};
+    if(!bind_dart_target(feature.owner+feature.patch,slot.address,slot.source,slot.original_words))return;
+    slot.replacement=reinterpret_cast<void *>(hc_layout_capsule_entry);
+    slot.original=knob.hook_original;
+    g_indicator_edge_cid=feature.layout.cid;
+    g_indicator_layout=feature.layout;
+    knob.symbol=kKnobHookSymbols[5];knob.hook_mode=true;
+    knob.hook_entry=slot.replacement;knob.hook_address=slot.address;
+    knob.hook_source=slot.source;knob.hook_words=slot.original_words;
+    knob.getter=feature.owner;knob.getter_size=feature.size;
+    g_slots[kKnobHookSlotBase+5]=slot;
+}
+
 size_t bind_knobs() {
     if(!g_first_render_discovery&&!home_layout_engine::InLoaderCallback()
         &&!g_knob_bind_retry.due(monotonic_ms()))return 0;
@@ -3695,7 +3725,8 @@ size_t bind_knobs() {
             if(!ensure_runtime_features()||!g_runtime_features.indicator_margin) {
                 layout_contract_declined(9,21,"Insets producer/deflation/constructor graph missing or ambiguous");continue;
             }
-            va=g_runtime_features.indicator_margin->owner;size=g_runtime_features.indicator_margin->size;
+            bind_indicator_margin(*g_runtime_features.indicator_margin);
+            continue;
         } else if(feature_policy) {
             if(!ensure_runtime_features()||!g_runtime_features.indicator_policy)continue;
             va=g_runtime_features.indicator_policy->owner;size=g_runtime_features.indicator_policy->size;
@@ -3703,17 +3734,9 @@ size_t bind_knobs() {
             if(!ensure_runtime_features()||!g_runtime_features.indicator_slide)continue;
             va=g_runtime_features.indicator_slide->owner;size=g_runtime_features.indicator_slide->size;
         } else if(!home_layout_engine::HomeLayoutEngineFindSymbol(knob.symbol.c_str(),&va,&size)||size<16)continue;
-        uint32_t capsule_patch_va = 0, policy_patch_offset = 0, slide_patch_offset = 0;
-        if (&knob == &g_knobs[5]) {
-            if (knob.symbol == "Workspace._createIndicator") {
-                const auto& feature=*g_runtime_features.indicator_margin;
-                capsule_patch_va=feature.owner+feature.patch;
-                g_indicator_edge_cid=feature.layout.cid;g_indicator_layout=feature.layout;
-                knob.hook_entry = reinterpret_cast<void *>(hc_layout_capsule_entry);
-            } else {
-                knob.hook_entry = reinterpret_cast<void *>(hc_layout_dart_IndicatorMargin_entry);
-            }
-        }
+        uint32_t policy_patch_offset = 0, slide_patch_offset = 0;
+        if (index == 5)
+            knob.hook_entry = reinterpret_cast<void *>(hc_layout_dart_IndicatorMargin_entry);
         const bool indicator_policy = &knob == &g_knobs[6]
             && knob.symbol == "LauncherIndicatorState._buildScreenIndicator";
         if (indicator_policy) {
@@ -3758,8 +3781,8 @@ size_t bind_knobs() {
             knob.hook_entry = reinterpret_cast<void *>(hc_layout_hotseat_horizontal_entry);
         }
         const bool workspace_splice = workspace_cell || workspace_occupied || hotseat_horizontal
-            || capsule_patch_va != 0 || indicator_policy || indicator_slide;
-        const uint32_t patch_va = capsule_patch_va != 0 ? capsule_patch_va : va + (indicator_slide ? slide_patch_offset : indicator_policy ? policy_patch_offset : (workspace_cell || workspace_occupied || hotseat_horizontal) ? geometry_patch_offset : 0);
+            || indicator_policy || indicator_slide;
+        const uint32_t patch_va = va + (indicator_slide ? slide_patch_offset : indicator_policy ? policy_patch_offset : geometry_patch_offset);
         if (!bind_dart_target(patch_va, knob.hook_address, knob.hook_source, knob.hook_words)) continue;
         if (!workspace_splice && knob.hook_words[0] != kDartPrologue) {
             knob.hook_address = 0;
@@ -3891,51 +3914,39 @@ size_t arm_captures() {
 bool bind_title_color() {
     if (g_title_color_bound) return true;
     if (g_title_color.load(std::memory_order_acquire) == home_title::kDefaultColor || !g_dart) return false;
-    uint32_t getter=0, size=0, clone=0, builder=0;
-    std::vector<uint32_t> code, allocator, nursery_code;
-    if (!home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget.getTextColor", &getter, &size)
-        || !home_layout_engine::HomeLayoutEngineFindSymbol("Color.withAlpha", &clone, &size)
-        || !dartscan::body(clone, code)
-        || !home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget._buildTextWidget", &builder, &size)) return false;
-    home_dynamic::ColorLayout layout;unsigned hits=0;
-    for(size_t i=0;i<code.size();++i) {
-        uint32_t factory=0, tag=0, nursery=0;
-        if(!bl_target(code[i],clone+static_cast<uint32_t>(i*4),&factory)
-            || !dart_words(factory,3,allocator) || !home_dynamic::tag(allocator,tag)
-            || (allocator[2]&0xfc000000u)!=0x14000000u
-            || !bl_target(allocator[2]|0x80000000u,factory+8,&nursery)
-            || !dart_words(nursery,7,nursery_code)
-            || nursery_code[0]!=0xd3482c44 || nursery_code[1]!=0xd37cec84
-            || (nursery_code[2]&0xffc07fffu)!=0xa9401740u
-            || nursery_code[3]!=0x8b040003 || nursery_code[4]!=0xeb0300bf
-            || !home_dynamic::ux(nursery_code[6]^0x00400000u,26,3)) continue;
-        home_dynamic::ColorLayout candidate;
-        if(!home_dynamic::color_fields(code,tag,candidate))continue;
-        candidate.top=((nursery_code[2]>>15)&127)*8;candidate.end=candidate.top+8;
-        if(home_dynamic::uoff(nursery_code[6])!=candidate.top || !candidate.usable())continue;
-        ++hits;layout=candidate;
+    const auto &executable = g_runtime_features.desktop_title_color;
+    home_layout::features::DesktopTitleColor feature;
+    if (executable) {
+        feature = *executable;
+    } else {
+        uint32_t getter = 0, size = 0, clone = 0;
+        home_dynamic::Body body, color;
+        if (!home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget.getTextColor", &getter, &size)
+            || !home_layout_engine::HomeLayoutEngineFindSymbol("Color.withAlpha", &clone, &size)
+            || !home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget._buildTextWidget", &feature.owner, &size)
+            || !dartscan::body(clone, color) || !dartscan::body(feature.owner, body)) return false;
+        const auto layout = home_layout::features::title_color_layout(color, clone, dart_words);
+        const auto site = home_layout::features::title_color_site(body, feature.owner,
+            [getter](uint32_t callee) { return callee == getter; });
+        if (!layout || !site) return false;
+        feature.layout = *layout;
+        feature.site = *site;
     }
-    if(hits!=1)return false;
-    std::vector<uint32_t> body;uint32_t selected=0;unsigned selected_hits=0;
-    if(!dartscan::body(builder,body))return false;
-    for(size_t i=2;i+3<body.size();++i) {
-        uint32_t target=0;
-        if(!bl_target(body[i-2],builder+static_cast<uint32_t>((i-2)*4),&target) || target!=getter
-            || body[i-1]!=0xaa0003e1u
-            || !home_dynamic::stx(body[i],29,1) || !home_dynamic::ux(body[i+1],26,0)
-            || !home_dynamic::ux(body[i+2],0,0) || body[i+3]!=0x6b16001fu)continue;
-        ++selected_hits;selected=static_cast<uint32_t>(i*4);
-    }
-    if(selected_hits!=1)return false;
-    uintptr_t address=0;nhk::CodeSource source{};Words words{};
-    if(!bind_dart_target(builder+selected,address,source,words) || address>UINTPTR_MAX-16)return false;
-    g_title_color_layout=layout;
-    hc_title_color_frame=home_dynamic::imm9(body[selected/4]);
-    hc_title_color_thread=home_dynamic::uoff(body[selected/4+1]);
-    hc_title_color_static=home_dynamic::uoff(body[selected/4+2]);
-    hc_title_color_continue=address+16;
-    g_slots[kTitleColorSlot]={address,reinterpret_cast<void*>(hc_title_color_entry),&hc_title_color_original,source,words};
-    g_title_color_bound=true;return true;
+    uintptr_t address = 0;
+    nhk::CodeSource source{};
+    Words words{};
+    if (!bind_dart_target(feature.owner + feature.site.offset, address, source, words)
+        || address > UINTPTR_MAX - 16) return false;
+    g_title_color_layout = feature.layout;
+    hc_title_color_frame = feature.site.frame;
+    hc_title_color_thread = feature.site.thread;
+    hc_title_color_static = feature.site.statics;
+    hc_title_color_continue = address + 16;
+    g_slots[kTitleColorSlot] = {address, reinterpret_cast<void *>(hc_title_color_entry),
+        &hc_title_color_original, source, words};
+    g_title_color_bound = true;
+    __android_log_print(ANDROID_LOG_INFO, kTag, "desktop title color resolved executable=%d", bool(executable));
+    return true;
 }
 
 // Desktop folder labels have their own style closure; shortcut title banks never
@@ -5695,9 +5706,6 @@ size_t arm_hooks(std::vector<size_t> &order) {
         }
         // `prime_home_layout_knobs` can bind before the worker initializes generic pointers.
         // Choose the specialized entry at the final slot assignment, not only during binding.
-        if (index == 5 && knob.symbol == "Workspace._createIndicator") {
-            knob.hook_entry = reinterpret_cast<void *>(hc_layout_capsule_entry);
-        }
         if (index == 2 && knob.symbol == "GridCellDelegate.performLayout") {
             knob.hook_entry = reinterpret_cast<void *>(hc_layout_workspace_entry);
         }
@@ -8534,6 +8542,9 @@ void prime_home_layout_first_render_locked() {
     // only on the worker leaves a correctly configured but already-built stock
     // grid unchanged. Include the persistence guards in this same early bank.
     if(config.grid_enabled){(void)bind_dart_columns();(void)bind_grid_autofit();}
+    // The desktop search and page dots share these Insets and cache them on the first frame.
+    if(config.knobs[5].enabled&&g_runtime_features.indicator_margin)
+        bind_indicator_margin(*g_runtime_features.indicator_margin);
     bind_indicator_first_render();
     const bool workspace_requested=config.knobs[2].enabled||config.knobs[3].enabled||config.knobs[4].enabled;
     if(workspace_requested)bind_workspace_geometry_first_render();
@@ -8544,7 +8555,9 @@ void prime_home_layout_first_render_locked() {
     (void)bind_drawer_search();
     (void)bind_title_custom();
     if (g_runtime_features.desktop_title) (void)bind_desktop_title();
+    if (g_runtime_features.desktop_title_color) (void)bind_title_color();
     if (g_runtime_features.folder_title) (void)bind_folder_title();
+    if (config.dock_show_title) (void)bind_dock_title_model();
     auto& knob=g_knobs[0];
     if(!knob.hook_address&&g_runtime_features.dock_margin) {
         const auto& feature=*g_runtime_features.dock_margin;
@@ -8564,7 +8577,7 @@ void prime_home_layout_first_render_locked() {
         for(size_t i=kGridAutofitSlotBase;i<kGridAutofitSlotBase+2;++i)
             if(g_slots[i].address)order.push_back(i);
     }
-    for(size_t i:{kKnobHookSlotBase+6,kKnobHookSlotBase+7,kIndicatorDotSlot})
+    for(size_t i:{kKnobHookSlotBase+5,kKnobHookSlotBase+6,kKnobHookSlotBase+7,kIndicatorDotSlot})
         if(g_slots[i].address)order.push_back(i);
     // Only requested scale families need installation before dimensions cache.
     // Installing disabled widget/icon banks here needlessly delays first frame;
@@ -8587,7 +8600,8 @@ void prime_home_layout_first_render_locked() {
     if(g_slots[kTitleCustomSlot].address)order.push_back(kTitleCustomSlot);
     if(g_slots[kCustomTitleDrawerSlot].address)order.push_back(kCustomTitleDrawerSlot);
     for (size_t slot : {kDesktopTitleSlot, kDesktopTitleHeightSlot, kDesktopShadowTitleHeightSlot,
-        kFolderTitleScaleSlot, kFolderTitleBoxSlot})
+        kTitleColorSlot, kFolderTitleColorSlot, kFolderTitleScaleSlot, kFolderTitleBoxSlot,
+        kDockTitleModelSlotBase, kDockTitleModelSlotBase + 1})
         if (g_slots[slot].address) order.push_back(slot);
     if(knob.hook_address)order.push_back(kKnobHookSlotBase);
     if(workspace_requested)for(size_t i=2;i<=3;++i)
@@ -8603,9 +8617,13 @@ void prime_home_layout_first_render_locked() {
 #endif
     knob.hook_armed=nhk::slot_ready(g_slots[kKnobHookSlotBase]);
     for(size_t i=2;i<=3;++i)g_knobs[i].hook_armed=nhk::slot_ready(g_slots[kKnobHookSlotBase+i]);
-    for(unsigned i=6;i<=7;++i)g_knobs[i].hook_armed=nhk::slot_ready(g_slots[kKnobHookSlotBase+i]);
+    for(unsigned i=5;i<=7;++i)g_knobs[i].hook_armed=nhk::slot_ready(g_slots[kKnobHookSlotBase+i]);
     hc_layout_dart_IndicatorDot_armed=nhk::slot_ready(g_slots[kIndicatorDotSlot]);
     (void)publish_hooks();
+    // Keep the visibility branches stock until both Dock renderers can consume the model.
+    if (config.dock_show_title && nhk::slot_ready(g_slots[kDockTitleModelSlotBase])
+        && nhk::slot_ready(g_slots[kDockTitleModelSlotBase + 1]))
+        (void)sync_dock_titles(true);
     // The normal worker adopts these slots. Never wait for it while the first
     // icon/Hotseat controller is about to cache its dimensions.
     // Do not finish the general loader prime: the other layout knobs still

@@ -145,6 +145,98 @@ inline std::optional<DesktopMeasuredTitle> desktop_measured_title_feature(const 
     return result;
 }
 
+struct TitleColorSite {
+    uint32_t offset = 0, thread = 0, statics = 0;
+    int32_t frame = 0;
+};
+
+template<class Getter>
+inline std::optional<TitleColorSite> title_color_site(const home_dynamic::Body &body,
+    uint32_t owner, Getter is_color_getter) {
+    using namespace home_dynamic;
+    std::optional<TitleColorSite> site;
+    for (size_t i = 2; i + 3 < body.size(); ++i) {
+        uint32_t callee = 0;
+        if (body[i - 1] != 0xaa0003e1u || !stx(body[i], 29, 1)
+            || !frame_slot(body, imm9(body[i])) || !ux(body[i + 1], 26, 0)
+            || !ux(body[i + 2], 0, 0) || body[i + 3] != 0x6b16001fu
+            || !target(body[i - 2], owner + static_cast<uint32_t>((i - 2) * 4), callee)
+            || !is_color_getter(callee)) continue;
+        if (site) return {};
+        site = TitleColorSite{static_cast<uint32_t>(i * 4), uoff(body[i + 1]),
+            uoff(body[i + 2]), imm9(body[i])};
+    }
+    return site;
+}
+
+template<class Read>
+inline std::optional<home_dynamic::ColorLayout> title_color_layout(const home_dynamic::Body &body,
+    uint32_t owner, Read read) {
+    using namespace home_dynamic;
+    std::optional<ColorLayout> result;
+    for (size_t i = 0; i < body.size(); ++i) {
+        uint32_t factory = 0, allocator = 0, header = 0;
+        Body stub, nursery;
+        if (!target(body[i], owner + static_cast<uint32_t>(i * 4), factory)
+            || !read(factory, 3, stub) || !tag(stub, header)
+            || (stub[2] & 0xfc000000u) != 0x14000000u
+            || !target(stub[2] | 0x80000000u, factory + 8, allocator)
+            || !read(allocator, 7, nursery) || nursery[0] != 0xd3482c44u || nursery[1] != 0xd37cec84u
+            || (nursery[2] & 0xffc07fffu) != 0xa9401740u || nursery[3] != 0x8b040003u
+            || nursery[4] != 0xeb0300bfu || !ux(nursery[6] ^ 0x00400000u, 26, 3)) continue;
+        ColorLayout candidate;
+        if (!color_fields(body, header, candidate)) continue;
+        candidate.top = ((nursery[2] >> 15) & 127) * 8;
+        candidate.end = candidate.top + 8;
+        if (uoff(nursery[6]) != candidate.top || !candidate.usable()) continue;
+        if (result) return {};
+        result = candidate;
+    }
+    return result;
+}
+
+struct DesktopTitleColor {
+    uint32_t owner = 0;
+    TitleColorSite site;
+    home_dynamic::ColorLayout layout;
+};
+
+inline std::optional<DesktopTitleColor> desktop_title_color_feature(const Code &code, uint32_t owner) {
+    using namespace home_dynamic;
+    Body builder;
+    if (!code.body(owner, builder)) return {};
+    const auto site = title_color_site(builder, owner, [&](uint32_t callee) {
+        Body getter;
+        uint32_t model = 0;
+        return code.prefix(callee, 19, getter) && getter[0] == 0xa9bf79fdu
+            && getter[1] == 0xaa0f03fdu && ldw(getter[2], 1, 0) && getter[3] == 0x8b1c8000u
+            && getter[4] == 0xaa0003e1u && target(getter[5], callee + 20, model)
+            && ldw(getter[6], 0, 1) && getter[7] == 0x8b1c8021u && getter[8] == 0x362000c1u
+            && (getter[9] & 0xff8003ffu) == 0x91000360u && ux(getter[10], 0, 0)
+            && (getter[14] & 0xff8003ffu) == 0x91000360u && ux(getter[15], 0, 0)
+            && getter[11] == 0xaa1d03efu && getter[12] == 0xa8c179fdu && getter[13] == 0xd65f03c0u
+            && getter[16] == 0xaa1d03efu && getter[17] == 0xa8c179fdu && getter[18] == 0xd65f03c0u;
+    });
+    if (!site) return {};
+    std::optional<DesktopTitleColor> result;
+    for (const auto &[raw_color, body] : code.functions()) {
+        if (!frame_size(body) || body.size() < 45 || body.size() > 80
+            || body[3] != 0xaa0103e0u || !stx(body[4], 29, 1) || !stx(body[5], 29, 2)) continue;
+        // withAlpha normalizes four 8-bit channels, saving alpha before the
+        // original Color allocation and writing the channels into that result.
+        unsigned divisions = 0;
+        for (auto word : body) divisions += word == 0x1e611802u;
+        if (divisions != 4) continue;
+        const auto layout = title_color_layout(body, raw_color, [&](uint32_t va, size_t count, Body &out) {
+            return code.prefix(va, count, out);
+        });
+        if (!layout) continue;
+        if (result) return {};
+        result = DesktopTitleColor{owner, *site, *layout};
+    }
+    return result;
+}
+
 struct DrawerFontFeature {
     uint32_t owner=0,font=0,height=0;
     int32_t font_widget=0,font_frame=0,font_field=0,height_widget=0,height_frame=0,height_field=0;
