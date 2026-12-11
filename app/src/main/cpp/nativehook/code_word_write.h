@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #pragma once
 #include "code_write_lock.h"
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
-#include <sstream>
-#include <string>
+#include <string_view>
 
 namespace nhk {
 // A snapshot is an identity check, not a kernel mapping-generation lease.
@@ -22,20 +22,31 @@ inline bool SameCodePage(const CodePage& a, const CodePage& b) {
         && a.inode == b.inode && a.major == b.major && a.minor == b.minor
         && a.privateMap == b.privateMap;
 }
-inline bool ParseCodePage(const std::string& text, uintptr_t page, size_t size, CodePage& out) {
+inline bool ParseCodePage(std::string_view text, uintptr_t page, size_t size, CodePage& out) {
     if (!size || page > UINTPTR_MAX - size || text.empty() || text.size() > 2*1024*1024
         || text.back() != '\n' || text.find('\0') != std::string::npos) return false;
-    auto number = [](const std::string& s, int base, uint64_t& value) {
+    const auto number = [](std::string_view s, int base, uint64_t& value) {
         if (s.empty()) return false;
         auto result = std::from_chars(s.data(), s.data()+s.size(), value, base);
         return result.ec == std::errc{} && result.ptr == s.data()+s.size();
     };
-    std::istringstream lines(text); std::string line; uintptr_t previous = 0;
+    constexpr std::string_view spaces = " \t\r\v\f";
+    uintptr_t previous = 0;
     size_t count = 0; bool found = false; CodePage candidate{};
-    while (std::getline(lines, line)) {
+    while (!text.empty()) {
         if (++count > 16384) return false;
-        std::istringstream fields(line); std::string range, perms, offset, device, inode;
-        if (!(fields >> range >> perms >> offset >> device >> inode)) return false;
+        const auto newline = text.find('\n');
+        auto line = text.substr(0,newline);
+        text.remove_prefix(newline + 1);
+        std::array<std::string_view,5> fields;
+        for (auto& field : fields) {
+            const auto start = line.find_first_not_of(spaces);
+            if (start == std::string_view::npos) return false;
+            line.remove_prefix(start);
+            field = line.substr(0,line.find_first_of(spaces));
+            line.remove_prefix(field.size());
+        }
+        const auto& [range,perms,offset,device,inode] = fields;
         const auto dash = range.find('-'), colon = device.find(':');
         uint64_t begin = 0, end = 0, off = 0, ino = 0, major = 0, minor = 0;
         if (dash == std::string::npos || colon == std::string::npos

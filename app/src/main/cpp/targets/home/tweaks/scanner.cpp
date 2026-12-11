@@ -71,8 +71,15 @@ bool CodeView::ReadWords(uint32_t va, uint32_t* out, size_t count) const {
         !RangeOk(va, count * sizeof(uint32_t))) return false;
     // Caller-owned scratch may be partially filled when the OS reports a fault.
     // No live-memory pointer is dereferenced or retained by this code view.
-    return nhk::safe_read(image_.base + va,
-        std::as_writable_bytes(std::span(out, count)));
+    if (!nhk::safe_read(image_.base + va,
+            std::as_writable_bytes(std::span(out, count)))) return false;
+    // Plan against the original instructions without physically undoing live patches.
+    for (const auto& word : patched_) {
+        if (word.va < va) continue;
+        const size_t index = (word.va - va) / sizeof(uint32_t);
+        if (index < count && out[index] == word.patched) out[index] = word.original;
+    }
+    return true;
 }
 
 bool CodeView::Word(uint32_t va, uint32_t* out) const {

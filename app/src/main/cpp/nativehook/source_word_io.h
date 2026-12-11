@@ -4,6 +4,7 @@
 #include "memory_io.h"
 #include "native_image.h"
 #include <array>
+#include <string>
 
 namespace nhk {
 // One bound instruction, not merely another mapping of the same inode.

@@ -98,6 +98,11 @@ file(GLOB HYPERCEILER_TWEAKS_SOURCES
 set_source_files_properties(${HYPERCEILER_TWEAKS_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wno-everything;-Wnon-pod-varargs;-Wformat;-Werror=format-security")
 
+# These translation units scan and patch launcher code before its first frame.
+# Keep debug symbols while avoiding unoptimized startup work in debug APKs.
+set_property(SOURCE targets/home/home_layout_hooks.cpp ${HYPERCEILER_TWEAKS_DIR}/entry.cpp
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+
 option(HYPERCEILER_DOCK_NATIVE_MOTION "Dynamically resolve OS4 native recents animation" ON)
 if(HYPERCEILER_DOCK_NATIVE_MOTION)
     target_sources(HyperCeilerNative PRIVATE

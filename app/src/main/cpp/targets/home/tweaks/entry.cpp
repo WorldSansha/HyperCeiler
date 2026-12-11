@@ -10,6 +10,7 @@
 #include "nativehook/safe_mode.h"
 #include "nativehook/code_word_write.h"
 #include "nativehook/memory_io.h"
+#include <algorithm>
 #include <array>
 #include <sys/sysmacros.h>
 
@@ -341,13 +342,24 @@ void InstallMadviseGuard() {
     }
 }
 
-bool RevertApplied(State* state) {
-    if (!state) return false;
+bool RevertChangedPatches(State* state, std::span<const PlanPatch> wanted) {
     std::vector<AppliedPatch> pending;
     pending.reserve(state->applied.size());
     for (auto it = state->applied.rbegin(); it != state->applied.rend(); ++it) {
         AppliedPatch patch = *it;
         patch.reverting = true;
+        if (!it->reverting && !it->recovery.pending()
+            && std::ranges::any_of(wanted, [&](const PlanPatch& plan) {
+                return plan.va == patch.address - state->image.base
+                    && plan.expect == patch.oldWord && plan.patch == patch.newWord;
+            })) {
+            uint32_t current = 0;
+            if (ReadWord(state, patch.address, &current)
+                && (current == patch.oldWord || current == patch.newWord)) {
+                pending.push_back(*it);
+                continue;
+            }
+        }
         if (!RecoverWrite(state,patch.recovery)) { pending.push_back(patch); continue; }
         uint32_t current = 0;
         if (!ReadWord(state, patch.address, &current)) {
@@ -367,7 +379,7 @@ bool RevertApplied(State* state) {
     std::reverse(pending.begin(), pending.end());
     state->applied = std::move(pending);
     RefreshProtectedRanges(state->applied);
-    return state->applied.empty();
+    return std::ranges::none_of(state->applied, &AppliedPatch::reverting);
 }
 
 /*
@@ -395,7 +407,7 @@ PatchStats ApplyPatches(State* state, const std::vector<PlanPatch>& patches) {
      * Record an applied slot once. A retry pass re-examines addresses that are already in the
      * list - the "already in place" branch below is the common case on the second attempt - and
      * appending unconditionally made `applied` grow without bound, which in turn made every
-     * later RevertApplied/Watchdog pass walk an ever longer list.
+     * later restore/watchdog pass walk an ever longer list.
      */
     auto record = [state](uintptr_t address, uint32_t oldWord, uint32_t newWord) {
         for (auto& existing : state->applied) {
@@ -731,7 +743,7 @@ bool NeedAcquire(const State* state, uint32_t wanted) {
     return false;
 }
 
-void AcquireSites(State* state, bool allowScan) {    CodeView code(state->image);
+void AcquireSites(State* state, const CodeView& code, bool allowScan) {
     AcquireClearVisibility(state,code,allowScan);
     AcquireClearDisable(state,code,allowScan);
     const uint32_t wanted = WantedFeatureMask(LegacyPlannerConfig(state->config));
@@ -885,7 +897,14 @@ std::string DescribePlan(const PlanResult& plan) {
 
 void SettleLocked(State* state, bool allowScan) {
     if (state == nullptr || !state->imageFound || !state->configLoaded) return;
-    if (state->restoreBlocked) state->repatchNeeded = true;
+    if (state->restoreBlocked) {
+        if (!RevertChangedPatches(state, {})) {
+            state->patchStats.failed = state->applied.size();
+            return;
+        }
+        state->restoreBlocked = false;
+        state->repatchNeeded = true;
+    }
     if (!state->repatchNeeded) {
         /*
          * The plan is complete and the sites are known, but a previous write failed. Retry the
@@ -911,17 +930,24 @@ void SettleLocked(State* state, bool allowScan) {
         return;
     }
 
-    if (!RevertApplied(state)) {
+    std::vector<CodeView::PatchedWord> patched;
+    for (const auto& word : state->applied) {
+        if (!word.recovery.pending() && !word.reverting)
+            patched.push_back({static_cast<uint32_t>(word.address - state->image.base),
+                word.oldWord, word.newWord});
+    }
+    const CodeView code(state->image, patched);
+    AcquireSites(state, code, allowScan);
+
+    const uint64_t t0 = NowMs();
+    PlanResult plan;
+    DerivePatches(code, state->config, state->sites, &plan);
+    if (!RevertChangedPatches(state, plan.patches)) {
         state->restoreBlocked = true;
         state->patchStats.failed = state->applied.size();
         return;
     }
     state->restoreBlocked = false;
-    AcquireSites(state, allowScan);
-
-    const uint64_t t0 = NowMs();
-    PlanResult plan;
-    DerivePatches(CodeView(state->image), state->config, state->sites, &plan);
     const PatchStats stats = ApplyPatches(state, plan.patches);
     state->lastPlan = plan;
     state->patchStats = stats;

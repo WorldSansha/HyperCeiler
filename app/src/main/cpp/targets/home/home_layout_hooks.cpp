@@ -1278,22 +1278,20 @@ std::optional<std::vector<nhk::ExecutableMapping>> current_mappings() {
 }
 
 bool stable_read(const Slot &slot, Words &words) {
-    const std::array<uintptr_t, 1> address{slot.address};
-    const std::array<nhk::CodeSource, 1> expected{slot.source};
-    const auto before = current_mappings();
-    if (!before || nhk::mapping_state(*before, address, expected, sizeof(words))
-            != nhk::MappingState::same) return false;
+    nhk::SourceWordOps mapping{slot.address, slot.source};
+    nhk::CodePage before{}, after{};
+    if (!mapping.Page(slot.address, sizeof(words), before) || (before.protection & 6) != 4)
+        return false;
     if (!nhk::safe_read(slot.address, std::as_writable_bytes(std::span(&words, 1)))) return false;
-    const auto after = current_mappings();
-    return after && nhk::mapping_state(*after, address, expected, sizeof(words))
-        == nhk::MappingState::same;
+    return mapping.Page(slot.address, sizeof(words), after)
+        && nhk::SameCodePage(before, after) && before.protection == after.protection;
 }
 
 /*
  * Steady-state read of the armed slots' live words: one read per slot, nothing else.
  *
- * `stable_read` above rebuilds the whole /proc/self/maps inventory twice so it can prove the image
- * generation is still mapped at those offsets. That proof is what the health pass used to pay for on
+ * `stable_read` above verifies file ownership against /proc/self/maps before and after the read.
+ * That proof is what the health pass used to pay for on
  * every cadence - `ensure_slots_live` calls the validated read once per armed slot, and this pass runs
  * twice a second, which on this launcher (thousands of mappings) came to twenty-four full inventory
  * parses per pass. It is the same shape as the dock's 22%-of-a-core incident at four times the
@@ -1416,7 +1414,8 @@ nhk::InlineHookHost<kPatchWords> &slot_host() {
             // The dock health worker owns the madvise guard. Ask it to settle
             // first; a pending/unavailable/residual guard must leave the
             // layout patch stock rather than register an effective no-op page.
-            return home_madvise_protect_range(address, bytes, g_first_render_discovery);
+            return home_madvise_protect_range(address, bytes,
+                g_first_render_discovery || home_layout_engine::InLoaderCallback());
 #else
             (void)address; (void)bytes;
             return false;
@@ -1813,7 +1812,7 @@ bool ensure_dart_library() {
     return true;
 }
 
-bool ensure_runtime_features() {
+bool ensure_runtime_features(const home_layout::Config* first_render_config = nullptr) {
     // General discovery belongs to the worker. Only the first-render geometry
     // dependency subset may run before it under the same setup lease; this
     // executable-only pass does not decode symbols or enter Binder/dlsym.
@@ -1840,7 +1839,7 @@ bool ensure_runtime_features() {
     // First-frame dependencies are a small executable-only pass, without any
     // symbol/XZ lookup, Binder call or waiting on another worker. Delaying these
     // until the general bank is ready caches stock icon widgets and Dock offsets.
-    if(g_first_render_discovery) {
+    if(first_render_config) {
         const bool desktop_font = g_title_desktop_sp.load(std::memory_order_acquire) != 12;
         const bool title_color = g_title_color.load(std::memory_order_acquire) != home_title::kDefaultColor;
         if (desktop_font || title_color || g_title_drawer_sp.load(std::memory_order_acquire) != 12)
@@ -1862,10 +1861,15 @@ bool ensure_runtime_features() {
             if (g_runtime_features.desktop_title && (desktop_font || title_color))
                 g_runtime_features.folder_title = home_folder_title::resolve_feature(*code,
                     g_runtime_features.desktop_title->reactive, icon.current);
-            g_runtime_features.desktop=home_layout::features::desktop_icon_feature(*code,icon);
-            if(g_runtime_features.desktop)g_runtime_features.progress=home_layout::features::progress_icon_feature(*code,icon,*g_runtime_features.desktop);
-            g_runtime_features.dock_margin=home_layout::features::layout_scalar_feature(*code,icon.current,true);
-            g_runtime_features.dock_position=home_layout::features::dock_position_feature(*code,icon.current);
+            if(first_render_config->tweaks.icon_scale_enabled) {
+                g_runtime_features.desktop=home_layout::features::desktop_icon_feature(*code,icon);
+                if(g_runtime_features.desktop)
+                    g_runtime_features.progress=home_layout::features::progress_icon_feature(*code,icon,*g_runtime_features.desktop);
+            }
+            if(g_knobs[0].requested.load(std::memory_order_relaxed))
+                g_runtime_features.dock_margin=home_layout::features::layout_scalar_feature(*code,icon.current,true);
+            if(g_dock_horizontal_delta.load(std::memory_order_relaxed)!=0)
+                g_runtime_features.dock_position=home_layout::features::dock_position_feature(*code,icon.current);
             g_runtime_features.medium_folders=home_layout::features::medium_folder_feature(*code,icon.current);
             g_runtime_features.closed_size=home_layout::features::folder_closed_size(*code);
             home_layout::features::FolderFeatures folders;
@@ -1880,10 +1884,9 @@ bool ensure_runtime_features() {
         if (custom_title && g_runtime_features.icon && g_runtime_features.dock_title)
             g_runtime_features.custom_title=home_layout::features::custom_title_feature(
                 *code, *g_runtime_features.icon, *g_runtime_features.dock_title);
-        // Folder dimension objects and Observer widgets are cached during the
-        // same first layout as ordinary icons. A worker-only hook can install
-        // successfully while every already-created object keeps stock sizes.
-        g_runtime_features.widget=home_layout::features::widget_scale_feature(*code);
+        // Existing Observer widgets cache the scale during the first layout.
+        if(first_render_config->object_scales[2].enabled)
+            g_runtime_features.widget=home_layout::features::widget_scale_feature(*code);
         if(g_drawer_search_requested.load(std::memory_order_acquire))
             g_runtime_features.drawer=home_layout::features::drawer::resolve(*code);
         if(__atomic_load_n(&hc_native_columns_request,__ATOMIC_ACQUIRE)&1u){
@@ -3142,6 +3145,20 @@ bool bind_folder_preview() {
         "folder preview original-code bank bound=7 rendered SliverGrid source+destination+paint-anchor+scale; "
         "cells=%#x/%#x; Dart8", fields.cache_width, fields.cache_height);
     return true;
+}
+
+// The preview bank only needs the original symbol index and a few function bodies.
+// Install it before the worker discovers unrelated executable features.
+void prime_folder_preview() {
+    if (__atomic_load_n(&hc_folder_preview_enabled, __ATOMIC_ACQUIRE) || !bind_folder_preview())
+        return;
+    constexpr std::array<size_t,7> order{kFolderPreviewSlotBase, kFolderPreviewSlotBase+1,
+        kFolderPreviewSlotBase+2, kFolderPreviewSlotBase+3, kFolderPreviewSlotBase+4,
+        kFolderPreviewSlotBase+5, kFolderPreviewSlotBase+6};
+    if (!nhk::ensure_slots_live(g_slots, slot_host(), order)) return;
+    __atomic_store_n(&hc_folder_preview_enabled, 1u, __ATOMIC_RELEASE);
+    __android_log_print(ANDROID_LOG_INFO, kTag, "folder preview animation ready source=%s",
+        home_layout_engine::InLoaderCallback() ? "loader" : "worker");
 }
 
 /*
@@ -6242,6 +6259,7 @@ void *worker(void *) {
     publish_animation_rate(config.tweaks);
     prime_home_layout_first_render_locked();
     push_tweaks(config);
+    if (g_dart) prime_folder_preview();
 
     service_back_regions();
     prime_home_layout_first_render_locked();
@@ -8533,7 +8551,7 @@ void prime_home_layout_first_render_locked() {
     // The existing worker owns recovery/adoption, including partial failures.
     discovery_scope.attempted=true;
     g_first_render_discovery=true;
-    if(!ensure_runtime_features())return;
+    if(!ensure_runtime_features(&config))return;
     // List restoration truncates to the stock maximum before the worker bank
     // exists. Publish the COMPLETE load/reset/drag/spacing bank in this loader
     // window, with page protection, before any Hotseat controller consumes it.
@@ -8548,10 +8566,13 @@ void prime_home_layout_first_render_locked() {
     bind_indicator_first_render();
     const bool workspace_requested=config.knobs[2].enabled||config.knobs[3].enabled||config.knobs[4].enabled;
     if(workspace_requested)bind_workspace_geometry_first_render();
-    (void)bind_icon_render();(void)bind_desktop_icon_render();(void)bind_progress_icon_render();
+    if(config.tweaks.icon_scale_enabled) {
+        (void)bind_icon_render();(void)bind_desktop_icon_render();(void)bind_progress_icon_render();
+    }
     (void)bind_folder_icon_scale();(void)bind_folder_animation_scale();
-    (void)bind_folder_app_return_scale();(void)bind_widget_scale();
-    (void)bind_dock_position();
+    (void)bind_folder_app_return_scale();
+    if(config.object_scales[2].enabled)(void)bind_widget_scale();
+    if(config.dock_horizontal!=0)(void)bind_dock_position();
     (void)bind_drawer_search();
     (void)bind_title_custom();
     if (g_runtime_features.desktop_title) (void)bind_desktop_title();
@@ -8726,6 +8747,7 @@ void prime_home_layout_knobs(HookFunction hook, UnhookFunction unhook) {
                 std::memory_order_relaxed);
         }
     }
+    prime_folder_preview();
     std::vector<size_t> order; // worker adopts these same registered slots after publication
     (void) bind_title_color();
     (void) bind_title_custom();
@@ -8901,7 +8923,7 @@ void prime_native_columns(HookFunction hook, UnhookFunction unhook) {
     uintptr_t address=0;nhk::CodeSource source{};Words words{};
     if(!bind_target(*rust,shape->splice,address,source,words))return;
     g_hook_function=hook;g_unhook_function=unhook;
-    // stable_read proves ownership through current_mappings(), including on the
+    // stable_read proves the backing file offset, including on the
     // first loader callback before locate()/the worker has published any image.
     // Publish this validated Rust container BEFORE asking the bank to install.
     g_container_path=rust->path;g_view_begin=rust->view_begin;g_view_end=rust->view_end;

@@ -5,13 +5,18 @@
 #include "image.h"
 #include "signatures.h"
 
+#include <span>
 #include <vector>
 
 namespace home_layout_engine {
 
 class CodeView {
 public:
-    explicit CodeView(const Image& image) : image_(image) {}
+    struct PatchedWord {
+        uint32_t va, original, patched;
+    };
+    explicit CodeView(const Image& image, std::span<const PatchedWord> patched = {})
+        : image_(image), patched_(patched) {}
 
     // 64 KiB per live read, bounded temporary storage (never a stale code cache).
     static constexpr size_t kReadChunkWords = 16384;
@@ -30,6 +35,7 @@ public:
 private:
     bool RangeOk(uint32_t va, size_t length) const;
     const Image& image_;
+    std::span<const PatchedWord> patched_;
 };
 
 const FunctionSignature* FindSignatureByName(const char* needle);
