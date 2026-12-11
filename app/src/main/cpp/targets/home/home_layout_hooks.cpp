@@ -275,13 +275,16 @@ uint64_t hc_title_color_clone(uint64_t color, uint64_t thread);
 void hc_folder_title_color_entry();
 void hc_folder_title_scale_entry();
 void hc_folder_title_scale4_entry();
+void hc_folder_title_box_entry();
 void *hc_folder_title_color_original=nullptr,*hc_folder_title_scale_original=nullptr;
 uintptr_t hc_folder_title_color_continue=0,hc_folder_title_scale_continue=0;
+void *hc_folder_title_box_original=nullptr;
+uintptr_t hc_folder_title_box_continue=0;
 int64_t hc_folder_title_color_frame=0,hc_folder_title_font_frame=0;
+int64_t hc_folder_title_box_receiver=0,hc_folder_title_box_top_padding=0,hc_folder_title_box_height=0;
 uint64_t hc_folder_title_color_thread=0,hc_folder_title_color_static=0;
 uint64_t hc_folder_title_nursery=0,hc_folder_title_allocation=0;
 // Atomic bits are loaded directly by the no-call Dart replay bank.
-uint64_t hc_folder_title_scale_bits=0x3ff0000000000000ULL;
 uint64_t hc_icon_scale_bits=0x3ff0000000000000ULL;
 uint64_t hc_small_folder_scale_bits=0x3ff0000000000000ULL;
 uint64_t hc_big_folder_scale_bits=0x3ff0000000000000ULL;
@@ -364,6 +367,8 @@ int64_t hc_drawer_font_widget=0,hc_drawer_font_frame=0,hc_drawer_font_field=0;
 int64_t hc_drawer_height_widget=0,hc_drawer_height_frame=0,hc_drawer_height_field=0;
 int64_t hc_desktop_font_field=0,hc_desktop_widget_frame=0,hc_desktop_font_frame=0,hc_desktop_config_field=0,hc_desktop_config_flag=0;
 int64_t hc_desktop_height_text_field=0,hc_desktop_height_field=0,hc_desktop_height_frame=0;
+int64_t hc_desktop_measure_frame=0,hc_desktop_measure_model_frame=0;
+int64_t hc_desktop_shadow_frames[4]{};
 uint64_t hc_title_empty_pool=0,hc_indicator_empty_pool=0;
 int64_t hc_indicator_slide_widget_frame=0,hc_indicator_slide_state_frame=0,hc_indicator_slide_type_field=0;
 void hc_drawer_title_entry();
@@ -383,8 +388,12 @@ uint32_t hc_desktop_title_sp = 12;
 double hc_shared_drawer_title_baseline = 12.0;
 double hc_desktop_title_baseline = 12.0; // Native scalar only, written by the Dart UI builder.
 void hc_desktop_title_height_entry();
+void hc_desktop_measured_title_height_entry();
+void hc_desktop_shadow_title_height_entry();
 void *hc_desktop_title_height_original = nullptr;
 uintptr_t hc_desktop_title_height_continue = 0;
+void *hc_desktop_shadow_title_height_original = nullptr;
+uintptr_t hc_desktop_shadow_title_height_continue = 0;
 uint32_t hc_title_hide_new_install = 0;
 uint32_t hc_title_custom_enabled = 0;
 void hc_customtitle_0_entry();void hc_customtitle_1_entry();
@@ -538,7 +547,8 @@ constexpr size_t kTitlePrefixSlot = kDesktopTitleSlot + 1;
 constexpr size_t kTitleFolderNewSlot = kTitlePrefixSlot + 1;
 constexpr size_t kTitleLightSlot = kTitleFolderNewSlot + 1;
 constexpr size_t kDesktopTitleHeightSlot = kTitleLightSlot + 1;
-constexpr size_t kDrawerTitleHeightSlot = kDesktopTitleHeightSlot + 1;
+constexpr size_t kDesktopShadowTitleHeightSlot = kDesktopTitleHeightSlot + 1;
+constexpr size_t kDrawerTitleHeightSlot = kDesktopShadowTitleHeightSlot + 1;
 constexpr size_t kTitleCustomSlot = kDrawerTitleHeightSlot + 1;
 constexpr size_t kGadgetBridgeSlot = kTitleCustomSlot + 1;
 constexpr size_t kFolderLayoutSlotBase = kGadgetBridgeSlot + 3;
@@ -557,7 +567,8 @@ constexpr bool kDockEditPolicy = false;
 constexpr size_t kDockEditSlot = kBackWindowSlot + 1;
 constexpr size_t kFolderTitleColorSlot = kDockEditSlot + 1;
 constexpr size_t kFolderTitleScaleSlot = kFolderTitleColorSlot + 1;
-constexpr size_t kHomeTouchSlot = kFolderTitleScaleSlot + 1;
+constexpr size_t kFolderTitleBoxSlot = kFolderTitleScaleSlot + 1;
+constexpr size_t kHomeTouchSlot = kFolderTitleBoxSlot + 1;
 constexpr size_t kBackTouchSlot = kHomeTouchSlot + 1;
 constexpr size_t kWorkspaceDoublePolicySlot = kBackTouchSlot + 1;
 constexpr size_t kWorkspaceDoubleCallbackSlot = kWorkspaceDoublePolicySlot + 1;
@@ -1569,6 +1580,8 @@ struct RuntimeFeatures {
     std::optional<home_layout::features::DockTitleFeature> dock_title;
     std::optional<home_layout::features::CustomTitleFeature> custom_title;
     std::optional<home_layout::features::DrawerFontFeature> drawer_font;
+    std::optional<home_layout::features::DesktopMeasuredTitle> desktop_title;
+    std::optional<home_folder_title::Feature> folder_title;
 };
 RuntimeFeatures g_runtime_features;
 home_layout::features::DockPositionFeature g_dock_position_feature{};
@@ -1597,7 +1610,8 @@ const char* diagnostic_feature(size_t slot) {
     if(slot>=kDropGeometrySlotBase&&slot<kDropGeometrySlotBase+2)return "图标拖放落点与桌面边距";
     if(slot==kTitleColorSlot)return "桌面图标标题颜色";
     if(slot==kDrawerTitleSlot||slot==kDrawerTitleHeightSlot)return "抽屉图标标题大小";
-    if(slot==kDesktopTitleSlot||slot==kDesktopTitleHeightSlot)return "桌面图标标题大小";
+    if(slot==kDesktopTitleSlot||slot==kDesktopTitleHeightSlot||slot==kDesktopShadowTitleHeightSlot)
+        return "桌面图标标题大小";
     if(slot==kTitlePrefixSlot)return "隐藏新安装应用标题标记";
     if(slot==kTitleFolderNewSlot)return "隐藏文件夹新安装应用标记";
     if(slot==kTitleLightSlot)return "隐藏新安装应用高亮";
@@ -1616,7 +1630,7 @@ const char* diagnostic_feature(size_t slot) {
     if(slot==kBackGestureSlot||slot==kBackWindowSlot)return "返回手势区域高度与宽度";
     if(slot==kDockEditSlot)return "编辑桌面时的 Dock 显示";
     if(slot==kFolderTitleColorSlot)return "文件夹标题颜色";
-    if(slot==kFolderTitleScaleSlot)return "文件夹标题大小";
+    if(slot==kFolderTitleScaleSlot || slot==kFolderTitleBoxSlot)return "文件夹标题大小";
     if(slot==kHomeTouchSlot)return "上滑手势触摸处理";
     if(slot==kBackTouchSlot)return "返回手势触摸处理";
     if(slot==kWorkspaceDoublePolicySlot||slot==kWorkspaceDoubleCallbackSlot)return "桌面双击手势";
@@ -1826,6 +1840,9 @@ bool ensure_runtime_features() {
     // symbol/XZ lookup, Binder call or waiting on another worker. Delaying these
     // until the general bank is ready caches stock icon widgets and Dock offsets.
     if(g_first_render_discovery) {
+        if (g_title_desktop_sp.load(std::memory_order_acquire) != 12
+            || g_title_drawer_sp.load(std::memory_order_acquire) != 12)
+            g_runtime_features.desktop_title = home_layout::features::desktop_measured_title_feature(*code);
         if(g_capacity_requested.load(std::memory_order_acquire))
             g_runtime_features.capacity=home_layout::features::capacity_feature(*code);
         if(g_knobs[6].requested.load(std::memory_order_relaxed)||g_knobs[7].requested.load(std::memory_order_relaxed)) {
@@ -1835,6 +1852,9 @@ bool ensure_runtime_features() {
         g_runtime_features.icon=home_layout::features::icon_feature(*code);
         if(g_runtime_features.icon) {
             const auto& icon=*g_runtime_features.icon;
+            if (g_runtime_features.desktop_title && g_title_desktop_sp.load(std::memory_order_acquire) != 12)
+                g_runtime_features.folder_title = home_folder_title::resolve_feature(*code,
+                    g_runtime_features.desktop_title->reactive, icon.current);
             g_runtime_features.desktop=home_layout::features::desktop_icon_feature(*code,icon);
             if(g_runtime_features.desktop)g_runtime_features.progress=home_layout::features::progress_icon_feature(*code,icon,*g_runtime_features.desktop);
             g_runtime_features.dock_margin=home_layout::features::layout_scalar_feature(*code,icon.current,true);
@@ -1873,6 +1893,8 @@ bool ensure_runtime_features() {
         return true;
     }
     RuntimeFeatures found;
+    found.desktop_title = g_runtime_features.desktop_title;
+    found.folder_title = g_runtime_features.folder_title;
     found.capacity=home_layout::features::capacity_feature(*code);
     found.drawer=home_layout::features::drawer::resolve(*code);
     found.report=home_layout::features::report_feature(*code);
@@ -3920,17 +3942,28 @@ bool bind_title_color() {
 // reach this path. Derive both no-call replay windows from current semantic roots.
 bool bind_folder_title() {
     if(!g_dart)return false;
-    uint32_t builder=0,value=0,font=0,size=0;
-    home_dynamic::Body body;home_folder_title::Sites sites;
-    if(!home_layout_engine::HomeLayoutEngineFindSymbol("FolderIconWidget._buildText",&builder,&size)
-        || !home_layout_engine::HomeLayoutEngineFindSymbol("RxObjectMixin.value",&value,&size)
-        || !home_layout_engine::HomeLayoutEngineFindSymbol("GridConfig.getTitleTextSize",&font,&size)
-        || !dartscan::body(builder,body)
-        || !home_folder_title::resolve(body,builder,value,font,sites))return false;
+    const bool need_color = !g_slots[kFolderTitleColorSlot].address && g_title_color_bound;
+    const bool need_font = !g_slots[kFolderTitleScaleSlot].address
+        && g_title_desktop_sp.load(std::memory_order_acquire) != 12;
+    if (!need_color && !need_font) return false;
+    home_folder_title::Feature feature;
+    if (g_runtime_features.folder_title) {
+        feature = *g_runtime_features.folder_title;
+    } else {
+        uint32_t value = 0, font = 0, size = 0;
+        home_dynamic::Body body;
+        if (!home_layout_engine::HomeLayoutEngineFindSymbol("FolderIconWidget._buildText", &feature.style, &size)
+            || !home_layout_engine::HomeLayoutEngineFindSymbol("RxObjectMixin.value", &value, &size)
+            || !home_layout_engine::HomeLayoutEngineFindSymbol("GridConfig.getTitleTextSize", &font, &size)
+            || !dartscan::body(feature.style, body)
+            || !home_folder_title::resolve(body, feature.style, value,
+                [font](uint32_t callee) { return callee == font; }, feature.sites)) return false;
+    }
+    const auto &sites = feature.sites;
     bool added=false;
-    if(!g_slots[kFolderTitleColorSlot].address && g_title_color_bound) {
+    if (need_color) {
         uintptr_t address=0;nhk::CodeSource source{};Words words{};
-        if(bind_dart_target(builder+sites.color,address,source,words) && address<=UINTPTR_MAX-16) {
+        if(bind_dart_target(feature.style+sites.color,address,source,words) && address<=UINTPTR_MAX-16) {
             hc_folder_title_color_frame=sites.color_frame;
             hc_folder_title_color_thread=sites.thread;hc_folder_title_color_static=sites.statics;
             hc_folder_title_color_continue=address+16;
@@ -3938,20 +3971,35 @@ bool bind_folder_title() {
                 &hc_folder_title_color_original,source,words};added=true;
         }
     }
-    if(!g_slots[kFolderTitleScaleSlot].address
-        && __atomic_load_n(&hc_folder_title_scale_bits,__ATOMIC_ACQUIRE)!=0x3ff0000000000000ULL) {
-        uintptr_t address=0;nhk::CodeSource source{};Words words{};
-        if(bind_dart_target(builder+sites.font,address,source,words) && address<=UINTPTR_MAX-16) {
+    if (need_font) {
+        Slot box{}, font{};
+        const auto &layout = feature.layout;
+        if (layout.va && (!bind_dart_target(layout.va, box.address, box.source, box.original_words)
+            || box.address > UINTPTR_MAX - 16)) return added;
+        if (bind_dart_target(feature.style + sites.font, font.address, font.source, font.original_words)
+            && font.address <= UINTPTR_MAX - 16) {
+            if (layout.va) {
+                hc_folder_title_box_receiver = layout.receiver;
+                hc_folder_title_box_top_padding = layout.top_padding;
+                hc_folder_title_box_height = layout.height;
+                hc_folder_title_box_continue = box.address + 16;
+                box.replacement = reinterpret_cast<void *>(hc_folder_title_box_entry);
+                box.original = &hc_folder_title_box_original;
+                g_slots[kFolderTitleBoxSlot] = box;
+            }
             hc_folder_title_font_frame=sites.font_frame;hc_folder_title_nursery=sites.nursery;
-            hc_folder_title_allocation=sites.allocation;hc_folder_title_scale_continue=address+16;
-            g_slots[kFolderTitleScaleSlot]={address,sites.end_register==4
+            hc_folder_title_allocation=sites.allocation;hc_folder_title_scale_continue=font.address+16;
+            font.replacement = sites.end_register==4
                 ? reinterpret_cast<void*>(hc_folder_title_scale4_entry) : reinterpret_cast<void*>(hc_folder_title_scale_entry),
-                &hc_folder_title_scale_original,source,words};added=true;
+            font.original = &hc_folder_title_scale_original;
+            g_slots[kFolderTitleScaleSlot] = font;
+            added = true;
         }
     }
     if(added)__android_log_print(ANDROID_LOG_INFO,kTag,
-        "folder title dynamic color=%d scale=%d frames=%lld/%lld",
+        "folder title dynamic color=%d font=%d box=%d frames=%lld/%lld",
         g_slots[kFolderTitleColorSlot].address!=0,g_slots[kFolderTitleScaleSlot].address!=0,
+        g_slots[kFolderTitleBoxSlot].address!=0,
         static_cast<long long>(sites.color_frame),static_cast<long long>(sites.font_frame));
     return added;
 }
@@ -4723,23 +4771,43 @@ bool bind_desktop_title() {
     if (g_desktop_title_bound) return true;
     if (!g_dart || (g_title_desktop_sp.load(std::memory_order_acquire) == 12
         && g_title_drawer_sp.load(std::memory_order_acquire) == 12)) return false;
-    uint32_t va = 0, size = 0;
-    if (!home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget._buildTextWidget", &va, &size)) return false;
-    // Both desktop and modern drawer use this builder. Only the drawer/search creates
-    // customShortcutIconConfig (true at +0xb); preserve independent settings at that branch.
-    uint32_t custom = 0, custom_size = 0;
-    std::vector<uint32_t> custom_code;
-    uint32_t font_offset = 0, height_offset = 0, config_offset = 0;
-    std::vector<uint32_t> body;
-    constexpr uint32_t config_pattern[]={0xb8007001,0x910082c1,0xb800b001};
-    constexpr uint32_t font_pattern[]={0xfc443000,0xf85f83a0,0xfc1a83a0,0xb8417001,0x8b1c8021,0xb840b022,0x8b1c8042};
-    constexpr uint32_t height_pattern[]={0xb846f001,0x8b1c8021,0xfc427020,0xfc1a03a0};
-    if (!home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidgetConfig.customShortcutIconConfig", &custom, &custom_size)
-        || !dartscan::body(custom, custom_code) || custom_code.empty() || custom_code[0] != kDartPrologue
-        || !home_dynamic::unique(custom_code,config_pattern,3,config_offset)
-        || !dartscan::body(va,body) || !home_dynamic::unique(body,font_pattern,7,font_offset)
-        || !home_dynamic::unique(body,height_pattern,4,height_offset)
-        || home_dynamic::imm9(custom_code[config_offset/4+2])!=home_dynamic::imm9(body[font_offset/4+5])) return false;
+    const auto &first_render = g_runtime_features.desktop_title;
+    uint32_t va = 0, font_offset = 0, height_offset = 0;
+    std::optional<home_layout::features::DesktopMeasuredHeight> measured;
+    if (first_render) {
+        va = first_render->owner;
+        font_offset = first_render->font;
+        measured = first_render->heights;
+        height_offset = measured->height;
+    } else {
+        // Older builders keep the fixed height inline. The named renderer remains the fallback
+        // when a newer builder is discovered after first render or has a different shadow path.
+        uint32_t size = 0, custom = 0, config_offset = 0;
+        home_dynamic::Body custom_code, body;
+        constexpr uint32_t config_pattern[] = {0xb8007001, 0x910082c1, 0xb800b001};
+        constexpr uint32_t height_pattern[] = {0xb846f001, 0x8b1c8021, 0xfc427020, 0xfc1a03a0};
+        const auto &font_pattern = home_layout::features::kDesktopTitleFontPattern;
+        if (!home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidget._buildTextWidget", &va, &size)
+            || !home_layout_engine::HomeLayoutEngineFindSymbol("ShortcutIconWidgetConfig.customShortcutIconConfig", &custom, &size)
+            || !dartscan::body(custom, custom_code) || custom_code.empty() || custom_code[0] != kDartPrologue
+            || !home_dynamic::unique(custom_code, config_pattern, std::size(config_pattern), config_offset)
+            || !dartscan::body(va, body) || !home_dynamic::unique(body, font_pattern, std::size(font_pattern), font_offset)
+            || home_dynamic::imm9(custom_code[config_offset / 4 + 2]) != home_dynamic::imm9(body[font_offset / 4 + 5])) return false;
+        if (!home_dynamic::unique(body, height_pattern, std::size(height_pattern), height_offset)) {
+            uint32_t height_getter = 0, shadow_builder = 0;
+            if (!home_layout_engine::HomeLayoutEngineFindSymbol("GridController.titleHeight", &height_getter, &size)
+                || !home_layout_engine::HomeLayoutEngineFindSymbol("TitleShadowUtils.buildTextWithShadow", &shadow_builder, &size))
+                return false;
+            measured = home_layout::features::desktop_measured_height(body, va, font_offset,
+                [=](uint32_t callee) { return callee == height_getter; },
+                [=](uint32_t callee) { return callee == shadow_builder; });
+            if (!measured) return false;
+            height_offset = measured->height;
+        }
+    }
+    Slot shadow_slot{};
+    if (measured && (!bind_dart_target(va + measured->shadow, shadow_slot.address, shadow_slot.source, shadow_slot.original_words)
+        || shadow_slot.address > UINTPTR_MAX - 16)) return false;
     uintptr_t height_address = 0;
     nhk::CodeSource height_source{};
     Words height_words{};
@@ -4748,21 +4816,39 @@ bool bind_desktop_title() {
     uintptr_t address = 0;
     nhk::CodeSource source{};
     Words words{};
+    home_dynamic::Body font_words;
     if (!bind_dart_target(va + font_offset, address, source, words)
-        || address > UINTPTR_MAX - 16) return false;
-    hc_desktop_font_field=home_dynamic::imm9(body[font_offset/4]);hc_desktop_widget_frame=home_dynamic::imm9(body[font_offset/4+1]);
-    hc_desktop_font_frame=home_dynamic::imm9(body[font_offset/4+2]);hc_desktop_config_field=home_dynamic::imm9(body[font_offset/4+3]);
-    hc_desktop_config_flag=home_dynamic::imm9(body[font_offset/4+5]);
-    hc_desktop_height_text_field=home_dynamic::imm9(body[height_offset/4]);hc_desktop_height_field=home_dynamic::imm9(body[height_offset/4+2]);
-    hc_desktop_height_frame=home_dynamic::imm9(body[height_offset/4+3]);
+        || address > UINTPTR_MAX - 16 || !dart_words(va + font_offset, 6, font_words)) return false;
+    hc_desktop_font_field = home_dynamic::imm9(font_words[0]);
+    hc_desktop_widget_frame = home_dynamic::imm9(font_words[1]);
+    hc_desktop_font_frame = home_dynamic::imm9(font_words[2]);
+    hc_desktop_config_field = home_dynamic::imm9(font_words[3]);
+    hc_desktop_config_flag = home_dynamic::imm9(font_words[5]);
+    hc_desktop_height_frame = home_dynamic::imm9(height_words[3]);
+    auto height_entry = hc_desktop_title_height_entry;
+    if (measured) {
+        height_entry = hc_desktop_measured_title_height_entry;
+        hc_desktop_measure_frame = measured->measure_frame;
+        hc_desktop_measure_model_frame = measured->model_frame;
+        std::copy(measured->shadow_frames.begin(), measured->shadow_frames.end(), hc_desktop_shadow_frames);
+        hc_desktop_shadow_title_height_continue = shadow_slot.address + 16;
+        g_slots[kDesktopShadowTitleHeightSlot] = {shadow_slot.address,
+            reinterpret_cast<void *>(hc_desktop_shadow_title_height_entry), &hc_desktop_shadow_title_height_original,
+            shadow_slot.source, shadow_slot.original_words};
+    } else {
+        hc_desktop_height_text_field = home_dynamic::imm9(height_words[0]);
+        hc_desktop_height_field = home_dynamic::imm9(height_words[2]);
+    }
     hc_desktop_title_continue = address + 16;
     g_slots[kDesktopTitleSlot] = {address, reinterpret_cast<void *>(hc_desktop_title_entry),
         &hc_desktop_title_original, source, words};
     hc_desktop_title_height_continue = height_address + 16;
     g_slots[kDesktopTitleHeightSlot] = {height_address,
-        reinterpret_cast<void *>(hc_desktop_title_height_entry), &hc_desktop_title_height_original,
+        reinterpret_cast<void *>(height_entry), &hc_desktop_title_height_original,
         height_source, height_words};
     g_desktop_title_bound = true;
+    __android_log_print(ANDROID_LOG_INFO, kTag, "desktop title font and line height resolved: measured=%d executable=%d",
+        bool(measured), bool(first_render));
     return true;
 }
 
@@ -5580,6 +5666,7 @@ size_t arm_hooks(std::vector<size_t> &order) {
         && std::find(order.begin(), order.end(), kDesktopTitleSlot) == order.end()) {
         order.push_back(kDesktopTitleSlot);
         order.push_back(kDesktopTitleHeightSlot);
+        if (g_slots[kDesktopShadowTitleHeightSlot].address) order.push_back(kDesktopShadowTitleHeightSlot);
         ++added;
     }
     if (g_drawer_title_bound
@@ -5593,7 +5680,7 @@ size_t arm_hooks(std::vector<size_t> &order) {
         order.push_back(kTitleColorSlot);
         ++added;
     }
-    for(size_t slot : {kFolderTitleColorSlot,kFolderTitleScaleSlot}) {
+    for(size_t slot : {kFolderTitleColorSlot,kFolderTitleScaleSlot,kFolderTitleBoxSlot}) {
         if(g_slots[slot].address && std::find(order.begin(),order.end(),slot)==order.end()) {
             order.push_back(slot);++added;
         }
@@ -8072,6 +8159,8 @@ bool adopt_layout_state() {
     hc_desktop_title_continue = 0;
     hc_desktop_title_height_original = nullptr;
     hc_desktop_title_height_continue = 0;
+    hc_desktop_shadow_title_height_original = nullptr;
+    hc_desktop_shadow_title_height_continue = 0;
     g_title_hide_bound = false;
     hc_title_prefix_original = nullptr;
     hc_title_folder_new_original = nullptr;
@@ -8084,7 +8173,8 @@ bool adopt_layout_state() {
     g_title_custom_bind_failure.store(0,std::memory_order_relaxed);
     hc_folder_title_color_original=hc_folder_title_scale_original=nullptr;
     hc_folder_title_color_continue=hc_folder_title_scale_continue=0;
-    __atomic_store_n(&hc_folder_title_scale_bits,0x3ff0000000000000ULL,__ATOMIC_RELEASE);
+    hc_folder_title_box_original=nullptr;
+    hc_folder_title_box_continue=0;
     g_title_color_bound = false;
     hc_title_color_original = nullptr;
     hc_title_color_continue = 0;
@@ -8453,6 +8543,8 @@ void prime_home_layout_first_render_locked() {
     (void)bind_dock_position();
     (void)bind_drawer_search();
     (void)bind_title_custom();
+    if (g_runtime_features.desktop_title) (void)bind_desktop_title();
+    if (g_runtime_features.folder_title) (void)bind_folder_title();
     auto& knob=g_knobs[0];
     if(!knob.hook_address&&g_runtime_features.dock_margin) {
         const auto& feature=*g_runtime_features.dock_margin;
@@ -8494,6 +8586,9 @@ void prime_home_layout_first_render_locked() {
         if(g_slots[i].address)order.push_back(i);
     if(g_slots[kTitleCustomSlot].address)order.push_back(kTitleCustomSlot);
     if(g_slots[kCustomTitleDrawerSlot].address)order.push_back(kCustomTitleDrawerSlot);
+    for (size_t slot : {kDesktopTitleSlot, kDesktopTitleHeightSlot, kDesktopShadowTitleHeightSlot,
+        kFolderTitleScaleSlot, kFolderTitleBoxSlot})
+        if (g_slots[slot].address) order.push_back(slot);
     if(knob.hook_address)order.push_back(kKnobHookSlotBase);
     if(workspace_requested)for(size_t i=2;i<=3;++i)
         if(g_slots[kKnobHookSlotBase+i].address)order.push_back(kKnobHookSlotBase+i);

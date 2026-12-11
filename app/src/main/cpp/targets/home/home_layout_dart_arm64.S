@@ -360,19 +360,23 @@ hc_folder_title_color_entry:
     ldr x16, [x16]
     br x16
 
-/* Scale only the desktop folder name's fresh font-size box. Preserve q1 and
- * original style allocation call/slow-path branch/GC stack map. */
+/* Update the desktop folder name's fresh font-size box. Keep the original
+ * nursery allocation and slow-path call at their existing Dart PCs. */
+.macro folder_title_font
+    dynamic_load d0, x29, hc_folder_title_font_frame
+    adrp x16, hc_desktop_title_sp
+    add x16, x16, :lo12:hc_desktop_title_sp
+    ldar w17, [x16]
+    cmp w17, #12
+    b.eq .Lfolder_font_done_\@
+    scvtf d0, w17
+.Lfolder_font_done_\@:
+.endm
+
 .globl hc_folder_title_scale_entry
 .p2align 4
 hc_folder_title_scale_entry:
-    dynamic_load d0, x29, hc_folder_title_font_frame
-    str q1, [x15, #-16]!
-    adrp x16, hc_folder_title_scale_bits
-    add x16, x16, :lo12:hc_folder_title_scale_bits
-    ldar x17, [x16]
-    fmov d1, x17
-    fmul d0, d0, d1
-    ldr q1, [x15], #16
+    folder_title_font
     dynamic_offset hc_folder_title_nursery
     add x16, x26, x17
     ldp x1, x2, [x16]
@@ -386,14 +390,7 @@ hc_folder_title_scale_entry:
 .globl hc_folder_title_scale4_entry
 .p2align 4
 hc_folder_title_scale4_entry:
-    dynamic_load d0, x29, hc_folder_title_font_frame
-    str q1, [x15, #-16]!
-    adrp x16, hc_folder_title_scale_bits
-    add x16, x16, :lo12:hc_folder_title_scale_bits
-    ldar x17, [x16]
-    fmov d1, x17
-    fmul d0, d0, d1
-    ldr q1, [x15], #16
+    folder_title_font
     dynamic_offset hc_folder_title_nursery
     add x16, x26, x17
     ldp x1, x4, [x16]
@@ -402,6 +399,36 @@ hc_folder_title_scale4_entry:
     cmp x4, x1
     adrp x16, hc_folder_title_scale_continue
     ldr x16, [x16, :lo12:hc_folder_title_scale_continue]
+    br x16
+
+/* Leave enough room for the selected font while preserving the folder's own
+ * top padding and line count. The original call is still at the same Dart PC. */
+.globl hc_folder_title_box_entry
+.p2align 4
+hc_folder_title_box_entry:
+    fmul d2, d1, d0
+    dart_save
+    adrp x9, hc_desktop_title_sp
+    add x9, x9, :lo12:hc_desktop_title_sp
+    ldar w9, [x9]
+    cmp w9, #12
+    b.eq 1f
+    str q3, [x15, #-16]!
+    scvtf d3, w9
+    fmul d3, d3, d0
+    str q4, [x15, #-16]!
+    fmov d4, #1.25
+    fmul d3, d3, d4
+    ldr q4, [x15], #16
+    fmax d2, d2, d3
+    ldr q3, [x15], #16
+1:
+    dart_restore
+    dynamic_load x1, x29, hc_folder_title_box_receiver
+    dynamic_load d0, x29, hc_folder_title_box_top_padding
+    dynamic_store d2, x29, hc_folder_title_box_height
+    adrp x16, hc_folder_title_box_continue
+    ldr x16, [x16, :lo12:hc_folder_title_box_continue]
     br x16
 
 /* Original caption is replaced only in the drawing local. Root the private UTF16 string
@@ -474,50 +501,77 @@ hc_desktop_title_entry:
     ldr x16, [x16]
     br x16
 
-/* Resize the matching text line box too. Otherwise a larger font is clipped to the old
- * twelve-sp box. Replay the no-call load window, preserving every register and NZCV. */
-.globl hc_desktop_title_height_entry
-.p2align 4
-hc_desktop_title_height_entry:
-    dynamic_load w1, x0, hc_desktop_height_text_field
-    add x1, x1, x28, lsl #32
-    dynamic_load d0, x1, hc_desktop_height_field
+.macro scale_desktop_title_height height
     dart_save
     dynamic_load x9, x29, hc_desktop_widget_frame
     dynamic_load w17, x9, hc_desktop_config_field
     add x17, x17, x28, lsl #32
     mov x9, x17
     dynamic_load w17, x9, hc_desktop_config_flag
-    tbz w17, #4, 15f
+    tbz w17, #4, .Ltitle_height_drawer_\@
     adrp x9, hc_desktop_title_sp
     add x9, x9, :lo12:hc_desktop_title_sp
     adrp x10, hc_desktop_title_baseline
     add x10, x10, :lo12:hc_desktop_title_baseline
-    b 16f
-15:
+    b .Ltitle_height_selected_\@
+.Ltitle_height_drawer_\@:
     adrp x9, hc_drawer_title_sp
     add x9, x9, :lo12:hc_drawer_title_sp
     adrp x10, hc_shared_drawer_title_baseline
     add x10, x10, :lo12:hc_shared_drawer_title_baseline
-16:
+.Ltitle_height_selected_\@:
     ldar w9, [x9]
     cmp w9, #12
-    b.eq 7f
-    stp d1, d2, [sp, #-16]!
-    ldr d2, [x10]
-    fcmp d2, #0.0
-    b.le 8f
-    scvtf d1, w9
-    fdiv d1, d1, d2
-    fmul d0, d0, d1
-8:
-    ldp d1, d2, [sp], #16
-7:
+    b.eq .Ltitle_height_done_\@
+    stp q3, q4, [x15, #-32]!
+    ldr d4, [x10]
+    fcmp d4, #0.0
+    b.le .Ltitle_height_restore_\@
+    scvtf d3, w9
+    fdiv d3, d3, d4
+    fmul \height, \height, d3
+.Ltitle_height_restore_\@:
+    ldp q3, q4, [x15], #32
+.Ltitle_height_done_\@:
     dart_restore
+.endm
+
+/* Old builders load a fixed line height. New builders use separately measured and shadow
+ * heights. Adjust the height at each consumer without moving any original Dart calls. */
+.globl hc_desktop_title_height_entry
+.p2align 4
+hc_desktop_title_height_entry:
+    dynamic_load w1, x0, hc_desktop_height_text_field
+    add x1, x1, x28, lsl #32
+    dynamic_load d0, x1, hc_desktop_height_field
+    scale_desktop_title_height d0
     dynamic_store d0, x29, hc_desktop_height_frame
     adrp x16, hc_desktop_title_height_continue
-    add x16, x16, :lo12:hc_desktop_title_height_continue
-    ldr x16, [x16]
+    ldr x16, [x16, :lo12:hc_desktop_title_height_continue]
+    br x16
+
+.globl hc_desktop_measured_title_height_entry
+.p2align 4
+hc_desktop_measured_title_height_entry:
+    dynamic_load d1, x29, hc_desktop_measure_frame
+    fmul d2, d1, d0
+    dynamic_load x4, x29, hc_desktop_measure_model_frame
+    scale_desktop_title_height d2
+    dynamic_store d2, x29, hc_desktop_height_frame
+    adrp x16, hc_desktop_title_height_continue
+    ldr x16, [x16, :lo12:hc_desktop_title_height_continue]
+    br x16
+
+.globl hc_desktop_shadow_title_height_entry
+.p2align 4
+hc_desktop_shadow_title_height_entry:
+    scale_desktop_title_height d0
+    dynamic_load x1, x29, hc_desktop_shadow_frames
+    dynamic_load x2, x29, hc_desktop_shadow_frames+8
+    dynamic_load x3, x29, hc_desktop_shadow_frames+16
+    dynamic_load d1, x29, hc_desktop_shadow_frames+24
+    adrp x16, hc_desktop_shadow_title_height_continue
+    ldr x16, [x16, :lo12:hc_desktop_shadow_title_height_continue]
     br x16
 
 /* Drawer line box consumes a fixed titleHeight, not the supplied font-size argument. */

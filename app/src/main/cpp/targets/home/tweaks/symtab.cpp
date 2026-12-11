@@ -47,6 +47,7 @@ const TargetFunction kTargets[] = {
         // not UI switches; omitting one makes original-body title injection silently do nothing.
         {"FolderIconWidget._buildText", "FolderIconWidget._buildText", "OS4 桌面文件夹标题原逻辑"},
         {"ShortcutIconWidget._buildTextWidget", "ShortcutIconWidget._buildTextWidget", "OS4 桌面标题原逻辑"},
+        {"TitleShadowUtils.buildTextWithShadow", "TitleShadowUtils.buildTextWithShadow", "OS4 桌面标题阴影高度"},
         {"GridConfig.getTitleTextSize", "GridConfig.getTitleTextSize", "OS4 抽屉标题字号"},
         {"AppIcon.build", "AppIcon.build", "OS4 抽屉标题构建"},
         {"ShortcutIconWidget.getTextColor", "ShortcutIconWidget.getTextColor", "OS4 桌面标题颜色"},

@@ -54,6 +54,97 @@ inline std::optional<DockTitleFeature> dock_title_feature(const Code& code) {
     return result;
 }
 
+inline constexpr uint32_t kDesktopTitleFontPattern[] = {
+    0xfc443000, 0xf85f83a0, 0xfc1a83a0, 0xb8417001, 0x8b1c8021, 0xb840b022, 0x8b1c8042,
+};
+
+struct DesktopMeasuredHeight {
+    uint32_t height = 0, shadow = 0;
+    int32_t measure_frame = 0, model_frame = 0;
+    std::array<int32_t, 4> shadow_frames{};
+};
+
+template<class Measure, class Shadow>
+inline std::optional<DesktopMeasuredHeight> desktop_measured_height(
+    const home_dynamic::Body &body, uint32_t owner, uint32_t font, Measure measure, Shadow shadow) {
+    using namespace home_dynamic;
+    constexpr uint32_t height_pattern[] = {0xfc4003a1, 0x1e600822, 0xf84003a4, 0xfc0003a2};
+    DesktopMeasuredHeight result;
+    if (!unique(body, height_pattern, std::size(height_pattern), result.height)
+        || result.height <= font) return {};
+
+    const size_t height_index = result.height / 4;
+    const int32_t font_frame = imm9(body[font / 4 + 2]);
+    result.measure_frame = imm9(body[height_index]);
+    result.model_frame = imm9(body[height_index + 2]);
+    if (!frame_slot(body, result.measure_frame) || !frame_slot(body, result.model_frame)
+        || imm9(body[height_index + 3]) != font_frame) return {};
+
+    unsigned measure_hits = 0, shadow_hits = 0;
+    for (size_t i = font / 4 + 4; i < body.size(); ++i) {
+        uint32_t callee = 0;
+        if (!target(body[i], owner + static_cast<uint32_t>(i * 4), callee)) continue;
+        if (i + 1 < height_index && std_(body[i + 1], 29, 0)
+            && imm9(body[i + 1]) == result.measure_frame && measure(callee)) ++measure_hits;
+        if (i < height_index + 8) continue;
+        // The normal shadow renderer receives its height in d0 after the two height paths join.
+        if (!ldx(body[i - 4], 29, 1) || !ldx(body[i - 3], 29, 2)
+            || !ldx(body[i - 2], 29, 3) || !ldd(body[i - 1], 29, 1) || !shadow(callee)) continue;
+        for (size_t arg = 0; arg < result.shadow_frames.size(); ++arg) {
+            const int32_t frame = imm9(body[i - 4 + arg]);
+            if (!frame_slot(body, frame)) return {};
+            result.shadow_frames[arg] = frame;
+        }
+        result.shadow = static_cast<uint32_t>((i - 4) * 4);
+        ++shadow_hits;
+    }
+    if (measure_hits != 1 || shadow_hits != 1) return {};
+    return result;
+}
+
+struct DesktopMeasuredTitle {
+    uint32_t owner = 0, font = 0, reactive = 0;
+    DesktopMeasuredHeight heights;
+};
+
+// The same reactive object supplies the font and the measured line height. The shadow
+// consumer spills both scalar arguments before its first call and then reads both extents.
+inline std::optional<DesktopMeasuredTitle> desktop_measured_title_feature(const Code &code) {
+    using namespace home_dynamic;
+    std::optional<DesktopMeasuredTitle> result;
+    for (const auto &[owner, body] : code.functions()) {
+        uint32_t font = 0, reactive = 0;
+        if (!frame_size(body) || !unique(body, kDesktopTitleFontPattern, std::size(kDesktopTitleFontPattern), font)) continue;
+        const size_t i = font / 4;
+        if (!i || i + 7 >= body.size() || (body[i + 7] & 0xfff8001fu) != 0x37200002u
+            || !frame_slot(body, imm9(body[i + 1])) || !frame_slot(body, imm9(body[i + 2]))
+            || !target(body[i - 1], owner + font - 4, reactive)) continue;
+        const auto heights = desktop_measured_height(body, owner, font, [&](uint32_t callee) {
+            Body getter;
+            if (!code.body(callee, getter) || getter.size() < 9) return false;
+            const size_t tail = getter.size() - 9;
+            uint32_t value = 0;
+            return ldw(getter[tail], 0, 1) && getter[tail + 1] == 0x8b1c8021u
+                && target(getter[tail + 2], callee + static_cast<uint32_t>((tail + 2) * 4), value)
+                && value == reactive && ldw(getter[tail + 3], 0, 1) && getter[tail + 4] == 0x8b1c8021u
+                && ldd(getter[tail + 5], 1, 0) && getter[tail + 6] == 0xaa1d03efu
+                && getter[tail + 7] == 0xa8c179fdu && getter[tail + 8] == 0xd65f03c0u;
+        }, [&](uint32_t callee) {
+            Body shadow;
+            uint32_t dimensions = 0;
+            return code.prefix(callee, 12, shadow) && frame_size(shadow)
+                && shadow[3] == 0xaa0103e4u && shadow[4] == 0xaa0203e0u && stx(shadow[5], 29, 3)
+                && std_(shadow[6], 29, 0) && std_(shadow[7], 29, 1)
+                && target(shadow[8], callee + 32, dimensions)
+                && ldd(shadow[9], 0, 0) && ldd(shadow[10], 0, 1) && shadow[11] == 0x1e601002u;
+        });
+        if (!heights) continue;
+        if (result) return {};
+        result = DesktopMeasuredTitle{owner, font, reactive, *heights};
+    }
+    return result;
+}
+
 struct DrawerFontFeature {
     uint32_t owner=0,font=0,height=0;
     int32_t font_widget=0,font_frame=0,font_field=0,height_widget=0,height_frame=0,height_field=0;
